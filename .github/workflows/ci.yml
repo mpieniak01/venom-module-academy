@@ -60,7 +60,7 @@ jobs:
           cp -r ../../web-next "$module_dir/"
           node scripts/prepare-optional-module-node-paths.mjs
           node scripts/generate-optional-modules.mjs
-          grep -q 'venom-module-academy/page' lib/generated/optional-modules.generated.ts
+          grep -Fq 'venom-module-academy/page' lib/generated/optional-module-components.generated.server.ts
           web=optional-modules/venom-module-academy
           node_modules/.bin/eslint --no-ignore --max-warnings 0 "$web"
           node --import tsx --import ./tests/component-test-setup.ts --test --test-concurrency=1 "$web"/tests/*.test.ts "$web"/tests/*.test.tsx

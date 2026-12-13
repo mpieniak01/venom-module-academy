@@ -31,3 +31,15 @@ Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej 
 ```bash
 .venv/bin/python -m venom_module_academy.migration --repo-root "$PWD"
 ```
+
+## Kontrolery uruchamiane poza API
+
+W trakcie przełączenia Venoma zmień lokalne jednostki dopiero po zainstalowaniu i sprawdzeniu tego samego wydania modułu. Zachowaj katalog roboczy Venoma, ścieżki stanu, argumenty uruchomienia i środowisko.
+
+| Jednostka Venoma | Nowy moduł dla `python -m` |
+| --- | --- |
+| `venom-gemma-vast{,-guard}@.service` | `venom_module_academy.training.scripts.academy.gemma_vast_campaign` |
+| `venom-remote-text.service` | `venom_module_academy.services.training_experiments.remote_text_supervisor` |
+| `venom-remote-text-final.service` | `venom_module_academy.services.training_experiments.remote_text_qualification` |
+
+Pracownicy SSH przywiązani do wcześniejszego wydania zachowują poprzednie protokoły i ścieżki wejściowe. Zmiany przypiętych zależności wykonaj po kwalifikacji wznowienia na statusie lustrzanej kampanii.
