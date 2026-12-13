@@ -20,6 +20,7 @@ class StateMigrationError(ValueError):
 _PATH_SETTINGS = {
     "ACADEMY_TRAINING_DIR",
     "ACADEMY_MODELS_DIR",
+    "OMNI_NATIVE_TEXT_CATALOG_ROOT",
     "ACADEMY_USER_DATA_DIR",
     "ACADEMY_CONVERSION_OUTPUT_DIR",
     "STORAGE_PREFIX",
@@ -42,6 +43,8 @@ _OPERATOR_PATHS = {
 _NESTABLE = {
     "training": {
         "job_history",
+        "active_adapter",
+        "native_text_adapters",
         "user_data",
         "conversion_output",
         "local_training_host",
@@ -51,11 +54,11 @@ _NESTABLE = {
         "vast_journal",
         *_JUDGE_AUDIT_FIELDS.values(),
     },
-    "models": set(_JUDGE_AUDIT_FIELDS.values()),
+    "models": {"native_text_adapters", *_JUDGE_AUDIT_FIELDS.values()},
     "user_data": {"conversion_output"},
     "local_training_host": {"result_registry", "result_quarantine"},
 }
-_JOB_HISTORY = "job_history"
+_STATE_FILES = {"job_history", "active_adapter"}
 
 
 def _absolute_path(repo_root: Path, value: str | Path) -> Path:
@@ -78,6 +81,8 @@ def _absolute_path(repo_root: Path, value: str | Path) -> Path:
 class StatePaths:
     training: Path
     job_history: Path
+    active_adapter: Path
+    native_text_adapters: Path | None
     user_data: Path
     conversion_output: Path
     self_learning: Path
@@ -133,9 +138,16 @@ class StatePaths:
             field: _audit_path(repo_root, settings.get(name, ""))
             for name, field in _JUDGE_AUDIT_FIELDS.items()
         }
+        native_text_root = settings.get("OMNI_NATIVE_TEXT_CATALOG_ROOT", "").strip()
         paths = cls(
             training=configured("ACADEMY_TRAINING_DIR", default_training),
             job_history=repo_root / "data/training/jobs.jsonl",
+            active_adapter=repo_root / "data/training/active_adapter.json",
+            native_text_adapters=(
+                _absolute_path(repo_root, native_text_root) / "adapters"
+                if native_text_root
+                else None
+            ),
             user_data=configured(
                 "ACADEMY_USER_DATA_DIR", default_training / "user_data"
             ),
@@ -296,7 +308,7 @@ def plan_state_migration(
                 or path != _absolute_path(Path.cwd(), path)
             ):
                 raise StateMigrationError(f"unsafe state path: {path}")
-            kind = stat.S_ISREG if name == _JOB_HISTORY else stat.S_ISDIR
+            kind = stat.S_ISREG if name in _STATE_FILES else stat.S_ISDIR
             info = _inspect_path(path, kind)
             if info is not None:
                 identity = (info.st_dev, info.st_ino)

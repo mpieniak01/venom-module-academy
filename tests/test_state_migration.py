@@ -271,3 +271,53 @@ def test_rejects_non_dev_runtime_directory_overlapping_development(tmp_path):
                 "VENOM_RUNTIME_STATE_ROOT": ".venom_runtime",
             },
         )
+
+
+@pytest.mark.parametrize("catalog", ["shared/native-pl", "data/models/native-pl"])
+def test_cutover_inventories_existing_and_new_catalog_entries(tmp_path, catalog):
+    settings = {"OMNI_NATIVE_TEXT_CATALOG_ROOT": catalog}
+    legacy = StatePaths.from_settings(tmp_path, settings)
+    current_selection = _write(
+        tmp_path, "data/training/active_adapter.json", b'{"active_version":"previous"}'
+    )
+    existing = _write(
+        tmp_path, f"{catalog}/adapters/previous/adapter_model.safetensors", b"before"
+    )
+    before = plan_state_migration(legacy, checksums=True)
+
+    published = _write(
+        tmp_path, f"{catalog}/adapters/new/adapter_model.safetensors", b"after"
+    )
+    module = StatePaths.from_settings(tmp_path, settings)
+    after = plan_state_migration(legacy, module, checksums=True)
+
+    catalog_path = tmp_path / catalog / "adapters"
+    assert after["paths"]["native_text_adapters"] == {
+        "source": str(catalog_path),
+        "target": str(catalog_path),
+        "present": True,
+    }
+    assert after["operations"] == []
+    assert set(after["checksums"]) == {
+        str(current_selection),
+        str(existing),
+        str(published),
+    }
+    assert all(
+        after["checksums"][path] == digest
+        for path, digest in before["checksums"].items()
+    )
+    assert plan_state_migration(module, legacy, checksums=True) == after
+
+
+def test_cutover_refuses_a_different_shared_catalog(tmp_path):
+    before = StatePaths.from_settings(
+        tmp_path, {"OMNI_NATIVE_TEXT_CATALOG_ROOT": "shared/current"}
+    )
+    after = StatePaths.from_settings(
+        tmp_path, {"OMNI_NATIVE_TEXT_CATALOG_ROOT": "shared/other"}
+    )
+    with pytest.raises(
+        StateMigrationError, match="matching locations for native_text_adapters"
+    ):
+        plan_state_migration(before, after)
