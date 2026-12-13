@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "venom-module-academy"
+version = "0.1.0rc1"
+description = "Training models and adapters with Venom Academy"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = ["fastapi>=0.136,<1", "pydantic>=2,<3"]
+
+[tool.setuptools.packages.find]
+include = ["venom_module_academy*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+venom_module_academy = [
+    "training/scripts/academy/*.json",
+    "training/scripts/academy/*.jsonl",
+    "training/worker_payload/scripts/academy/*.py",
+    "training/worker_payload/scripts/academy/*.sh",
+    "training/worker_payload/scripts/llm/omni_native_snapshot.json",
+    "training/worker_payload/venom_core/services/training_experiments/rubric_criteria.py",
+]

@@ -1,0 +1,1 @@
+"""Academy module package."""

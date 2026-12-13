@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "module_id": "academy",
+  "display_name": "Academy",
+  "enabled_by_default": false,
+  "backend": {
+    "router_import": "venom_module_academy.api.router:router",
+    "feature_flag": "ENABLE_ACADEMY",
+    "module_api_version": "1.0.0",
+    "min_core_version": "1.11.0",
+    "data_policy": {
+      "storage_mode": "core_prefixed",
+      "mutation_guard": "core_environment_policy",
+      "state_files": []
+    }
+  },
+  "frontend": {
+    "feature_flag": "NEXT_PUBLIC_FEATURE_ACADEMY",
+    "nav_path": "/academy",
+    "nav_label": "Academy",
+    "nav_labels": {
+      "pl": "Akademia",
+      "en": "Academy",
+      "de": "Akademie"
+    },
+    "component_import": "../../../modules/venom-module-academy/web-next/page"
+  }
+}

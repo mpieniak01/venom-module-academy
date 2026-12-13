@@ -1,11 +1,33 @@
 # Academy dla Venoma
 
-Academy jest opcjonalnym modułem Venoma do prowadzenia szkolenia modeli i adapterów. Obejmuje przygotowanie danych, wykonanie lokalne i zdalne, wznawianie prób, ocenę jakości i rozliczenia kampanii.
+Academy jest opcjonalnym modułem Venoma do szkolenia modeli i adapterów. Obsługuje przygotowanie danych, trening lokalny i zdalny, wznowienia prób, ocenę jakości i rozliczenia kampanii. Venom obsługuje wspólny katalog oraz wybór, zgodność i uruchamianie modeli i adapterów w czacie.
 
-## Współpraca z Venomem
+## Wersja próbna
 
-Na tym samym komputerze Venom i Academy korzystają ze wspólnej lokalnej listy modeli i adapterów. Academy udostępnia zatwierdzony wynik, zapisując odwołanie do gotowych plików. Venom obsługuje zgodność, wybór i uruchomienie w czacie. Pliki gotowych modeli i adapterów oraz dane użytkownika zachowują swoje lokalizacje przy aktualizacji i odinstalowaniu modułu.
+Moduł wymaga Venoma 1.11.0 z kontraktem modeli i zadań operatora z [PR #666](https://github.com/mpieniak01/Venom/pull/666). Do przejęcia Academy potrzebny jest również kandydat Venoma z PR 3. Uruchom próbę na izolowanej instalacji Venoma z osobnymi katalogami stanu. Host przygotowuje `app.state.academy_host_context` z ustawieniami, magazynami, menedżerem modeli i dostępem do kernela przed startem cyklu życia routerów. Proces Venoma z aktywnym kontrolerem Academy może mieć tylko jednego właściciela zleceń.
 
-## Stan prac
+Umieść przypiętą rewizję tego repozytorium pod `modules/venom-module-academy` w katalogu Venoma. Z katalogu Venoma zainstaluj pakiet w środowisku hosta.
 
-Pierwszy etap odbywa się w repozytorium Venoma i wydziela funkcje potrzebne do używania modeli i adapterów w czacie. Pakiet instalacyjny Academy, manifest i testy modułu powstaną po ustaleniu tego kontraktu.
+```bash
+.venv/bin/python -m pip install ./modules/venom-module-academy
+```
+
+Dla profilu szkoleniowego istnieje osobna lista `requirements-academy.txt` w module. Zachowaj istniejące środowisko Pythona pracownika i konfigurację kontrolerów. Niezależny wheel zawiera backend oraz pliki wykonywane przez pracowników. Manifest i frontend są dostarczane w tym samym wydaniu repozytorium.
+
+Do istniejącego `API_OPTIONAL_MODULES` dopisz `manifest:/ścieżka/do/venom/modules/venom-module-academy/module.json`. Backend włącz przez `ENABLE_ACADEMY=1`. Dostępność panelu z menu ustaw przez `NEXT_PUBLIC_FEATURE_ACADEMY=1`; po zmianie zbuduj konfigurację opcjonalnych modułów Web Venoma. Dotychczasowe adresy `/academy` i `/api/v1/academy/*` pozostają kontraktem. Przez krótki czas startu trasom treningowym odpowiada HTTP 503; diagnostyka modułu pokazuje stan inicjalizacji.
+
+## Wspólne pliki i podgląd przełączenia
+
+Academy i Venom na jednym komputerze odczytują te same lokalne pliki. Udostępnienie zatwierdzonego wyniku wskazuje jego istniejącą ścieżkę. Wybór aktywnego adaptera należy do Venoma. Wymiana lub usunięcie kodu modułu nie jest operacją na danych.
+
+- Historia treningów korzysta z `data/training/jobs.jsonl`. Pierwotne ścieżki obejmują rejestr uploadów pod `ACADEMY_TRAINING_DIR/uploads`, bazę prób `experiments/runs.sqlite3`, snapshoty prób i stan kampanii pod `experiments`.
+- Dane użytkowników i wyniki konwersji zachowują `ACADEMY_USER_DATA_DIR` i `ACADEMY_CONVERSION_OUTPUT_DIR`. Samouczenie korzysta z `${STORAGE_PREFIX}/data/academy/self_learning`.
+- Współdzielone modele i adaptery korzystają z `ACADEMY_MODELS_DIR` i `OMNI_NATIVE_TEXT_CATALOG_ROOT`. Aktywny adapter Venoma używa `data/training/active_adapter.json`.
+- Stan dostawców i rezerwacji pozostaje pod `${VENOM_RUNTIME_STATE_ROOT}/vast` i `${VENOM_RUNTIME_STATE_ROOT}/openrouter/academy-review-reservations`. Zachowaj też skonfigurowane katalogi audytu sędziów oraz ścieżki lokalnych pracowników i rejestrów wyników.
+- Manifest ma pustą listę `state_files`, ponieważ Academy korzysta z istniejących ścieżek i nie tworzy stanu w odrębnym katalogu zarządzanym przez rejestr modułów.
+
+Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej konfiguracji przekaż ustawienia efektywne przez powtarzane `--setting NAZWA=wartość`, w tym `ENVIRONMENT_ROLE`. Na izolowanej kopii dodaj `--checksums`, aby porównać liczbę rekordów i SHA-256 plików. Tryb podglądu nie kopiuje i nie zapisuje danych.
+
+```bash
+.venv/bin/python -m venom_module_academy.migration --repo-root "$PWD"
+```

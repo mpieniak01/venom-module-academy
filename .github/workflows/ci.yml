@@ -1,0 +1,67 @@
+name: Academy CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CORE_COMMIT: ab68ac33a0712beb0905ef12751a8cc0131f2639
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: mpieniak01/Venom
+          ref: ${{ env.CORE_COMMIT }}
+          path: host
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install host CPU test dependencies and build Academy
+        run: |
+          python -m pip install -r host/requirements-ci-lite.txt build
+          python -m build --wheel --outdir "$RUNNER_TEMP/academy-dist"
+          python -m pip install "$RUNNER_TEMP/academy-dist/"*.whl
+      - name: Test installed Academy and API contract
+        working-directory: host
+        run: VENOM_CORE_ROOT="$PWD" python -m pytest -q --import-mode=importlib ../tests
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: mpieniak01/Venom
+          ref: ${{ env.CORE_COMMIT }}
+          path: host
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: host/web-next/package-lock.json
+      - name: Install host Web dependencies
+        working-directory: host/web-next
+        run: npm ci
+      - name: Register Academy and test its frontend
+        working-directory: host/web-next
+        run: |
+          module_dir=../modules/venom-module-academy
+          mkdir -p "$module_dir"
+          cp ../../module.json "$module_dir/"
+          cp -r ../../web-next "$module_dir/"
+          node scripts/prepare-optional-module-node-paths.mjs
+          node scripts/generate-optional-modules.mjs
+          grep -q 'venom-module-academy/page' lib/generated/optional-modules.generated.ts
+          web=optional-modules/venom-module-academy
+          node_modules/.bin/eslint --no-ignore --max-warnings 0 "$web"
+          node --import tsx --import ./tests/component-test-setup.ts --test --test-concurrency=1 "$web"/tests/*.test.ts "$web"/tests/*.test.tsx
+          node_modules/.bin/playwright test --config "$web/playwright.config.ts" --list
