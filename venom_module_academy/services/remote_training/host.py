@@ -11,11 +11,17 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from venom_core.services.gemma4_operator.profile import MODEL_LOADERS
-from venom_core.services.granite_operator.contract import (
+from venom_module_academy.services.gemma4_operator.profile import MODEL_LOADERS
+from venom_module_academy.services.granite_operator.contract import (
     digest,
     file_digest,
     write_json,
+)
+from venom_module_academy.services.layout import CORE_ROOT, TRAINING_LOCKS
+from venom_module_academy.services.model_worker_identity import (
+    MODEL_SERVICES,
+    portable_source_hash,
+    portable_source_name,
 )
 
 _CHAT_TEMPLATE_FILENAME = "chat_template.jinja"
@@ -39,35 +45,23 @@ PACKAGES = ("torch", "transformers", "peft", "bitsandbytes", "trl", "datasets")
 
 
 def code_identity(code_root: Path, *, model: str | None = None) -> str:
-    """Only the reviewed Granite engine defines model semantics."""
-    package = code_root / "venom_core/services/granite_operator"
+    """Bind the executing model code or an explicitly addressed remote checkout."""
+    local = code_root.resolve() == CORE_ROOT
+    services = MODEL_SERVICES if local else code_root / "venom_core" / "services"
+    families = ["granite_operator"]
+    if is_gemma_model(model) or is_functiongemma_model(model):
+        families.append("gemma4_operator")
     if is_functiongemma_model(model):
-        directories = (
-            package,
-            code_root / "venom_core/services/functiongemma",
-            code_root / "venom_core/services/gemma4_operator",
-        )
-        return digest(
-            {
-                str(p.relative_to(code_root)): file_digest(p)
-                for directory in directories
-                for p in sorted(directory.glob("*.py"))
-            }
-        )
-    if is_gemma_model(model):
-        gemma = code_root / "venom_core/services/gemma4_operator"
-        if not gemma.is_dir():
-            raise ValueError("remote_training_gemma_code_missing")
+        families.append("functiongemma")
+    sources = {}
+    for family in families:
+        package = services / family
         if not package.is_dir():
-            raise ValueError("remote_training_shared_code_missing")
-        return digest(
-            {
-                str(p.relative_to(code_root)): file_digest(p)
-                for directory in (package, gemma)
-                for p in sorted(directory.glob("*.py"))
-            }
-        )
-    return digest({p.name: file_digest(p) for p in sorted(package.glob("*.py"))})
+            raise ValueError(f"remote_training_model_code_missing:{family}")
+        for path in sorted(package.glob("*.py")):
+            name = portable_source_name(path) if len(families) > 1 else path.name
+            sources[name] = portable_source_hash(path) if local else file_digest(path)
+    return digest(sources)
 
 
 def tokenizer_identity(snapshot: Path) -> tuple[str, str]:
@@ -184,14 +178,12 @@ def dependencies_identity(code_root: Path, *, model: str | None = None) -> str:
         and model != "ibm-granite/granite-4.2-3b"
     ):
         raise ValueError("remote_training_dependency_model_unsupported")
-    return digest(
-        {
-            "training": file_digest(
-                code_root
-                / "requirements/locks/granite-operator-training-linux-py314.txt"
-            ),
-            "control": file_digest(
-                code_root / "requirements-remote-training-control.txt"
-            ),
-        }
-    )
+    training_lock = "granite-operator-training-linux-py314.txt"
+    control_lock = "requirements-remote-training-control.txt"
+    if code_root.resolve() == CORE_ROOT:
+        training = TRAINING_LOCKS / training_lock
+        control = TRAINING_LOCKS / control_lock
+    else:
+        training = code_root / "requirements" / "locks" / training_lock
+        control = code_root / control_lock
+    return digest({"training": file_digest(training), "control": file_digest(control)})

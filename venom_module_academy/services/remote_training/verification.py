@@ -12,13 +12,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from venom_core.services.granite_operator.contract import (
+from venom_module_academy.services.granite_operator.contract import (
     MODEL,
     REVISION,
     TrainingProfile,
     digest,
     file_digest,
 )
+from venom_module_academy.services.layout import CORE_ROOT, worker_pythonpath
 
 from .artifacts import DATA_MANIFEST, DATA_MANIFEST_MAX_BYTES, METADATA_MAX_BYTES
 from .bundles import validate_identity
@@ -49,16 +50,14 @@ def _metadata(root: Path, name: str) -> dict[str, Any]:
 
 
 def native_code_root() -> Path:
-    """Bind expected hashes to the actual imported Granite implementation."""
-    from venom_core.services.granite_operator import contract
-
-    return Path(contract.__file__).resolve().parents[3]
+    """Identify the Venom host independently of the Academy install path."""
+    return CORE_ROOT
 
 
 def execution_backend(model: str):
     """Select only an explicitly supported native loader and its shared lease."""
     if is_gemma_model(model):
-        from venom_core.services.gemma4_operator.training_worker import (
+        from venom_module_academy.services.gemma4_operator.training_worker import (
             GemmaSession,
             require_owner,
         )
@@ -66,13 +65,18 @@ def execution_backend(model: str):
         return GemmaSession, require_owner, "gemma-training"
     if model != MODEL:
         raise ValueError("remote_training_model_unsupported")
-    from venom_core.services.granite_operator.engine import Session, require_owner
+    from venom_module_academy.services.granite_operator.engine import (
+        Session,
+        require_owner,
+    )
 
     return Session, require_owner, "granite-training"
 
 
 def _validate_gemma_base(adapter_root: Path, snapshot: Path, native, recipe) -> None:
-    from venom_core.services.gemma4_operator.training import snapshot_weight_hashes
+    from venom_module_academy.services.gemma4_operator.training import (
+        snapshot_weight_hashes,
+    )
 
     environment = _metadata(adapter_root, "environment.json")
     recorded = environment.get("identity")
@@ -100,9 +104,11 @@ def _validate_gemma_base(adapter_root: Path, snapshot: Path, native, recipe) -> 
 def _validate_gemma_local(
     adapter_root: Path, host: dict, identity: dict, profile_data: dict
 ):
-    from venom_core.services.gemma4_operator.encoding import validate_encoded_release
-    from venom_core.services.gemma4_operator.profile import GemmaProfile
-    from venom_core.services.gemma4_operator.training import (
+    from venom_module_academy.services.gemma4_operator.encoding import (
+        validate_encoded_release,
+    )
+    from venom_module_academy.services.gemma4_operator.profile import GemmaProfile
+    from venom_module_academy.services.gemma4_operator.training import (
         recipe_from_identity,
         target_modules_for,
     )
@@ -255,8 +261,8 @@ def _worker_runtime(host: dict) -> dict:
 
 def verify_local(adapter_root: Path, host_root: Path) -> dict:
     """Hold local GPU admission while a fixed fresh process reads safetensors only."""
-    from venom_core.services.granite_operator.cli import require_offline
     from venom_core.services.runtime_admission import RuntimeAdmission
+    from venom_module_academy.services.granite_operator.cli import require_offline
 
     adapter_root = Path(adapter_root).absolute()
     host_root = Path(host_root).resolve()
@@ -297,7 +303,7 @@ def verify_local(adapter_root: Path, host_root: Path) -> dict:
             with lease.operation(kind="lifecycle", confirm_quiescent=quiescent):
                 environment = {
                     **os.environ,
-                    "PYTHONPATH": host["code_root"],
+                    "PYTHONPATH": worker_pythonpath(host["code_root"]),
                     "VENOM_GRANITE_ADMISSION_DB": host["admission_db"],
                     "VENOM_GRANITE_RUN_ID": nonce,
                     "HF_HUB_OFFLINE": "1",
@@ -414,10 +420,10 @@ def worker(request_path: Path) -> None:
 
 def _probe_row(adapter_root, profile, tokenizer):
     if is_gemma_model(profile.model):
-        from venom_core.services.gemma4_operator.encoding import (
+        from venom_module_academy.services.gemma4_operator.encoding import (
             validate_encoded_release,
         )
-        from venom_core.services.gemma4_operator.profile import GemmaProfile
+        from venom_module_academy.services.gemma4_operator.profile import GemmaProfile
 
         document = _metadata(adapter_root, DATA_MANIFEST)
         native = GemmaProfile(**document["model_profile"])
@@ -429,7 +435,7 @@ def _probe_row(adapter_root, profile, tokenizer):
             {"role": "assistant", "content": "OK"},
         ],
     }
-    from venom_core.services.granite_operator.encoding import encode
+    from venom_module_academy.services.granite_operator.encoding import encode
 
     return encode(row, tokenizer, profile.context)
 

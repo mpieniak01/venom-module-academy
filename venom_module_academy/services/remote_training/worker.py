@@ -13,18 +13,22 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
-from venom_core.services.gemma4_operator.training import (
+from venom_module_academy.services.gemma4_operator.training import (
     CONTINUATION_HASH,
     CONTINUATION_RECEIPT,
 )
-from venom_core.services.granite_operator.cli import qualification, require_offline
-from venom_core.services.granite_operator.contract import (
+from venom_module_academy.services.granite_operator.cli import (
+    qualification,
+    require_offline,
+)
+from venom_module_academy.services.granite_operator.contract import (
     TrainingProfile,
     file_digest,
     inside,
     require_qualification,
     write_json,
 )
+from venom_module_academy.services.layout import worker_pythonpath
 
 from .bundles import validate_identity
 from .host import binding, is_functiongemma_model, is_gemma_model, load_host
@@ -92,10 +96,16 @@ def _wait_stage(child, timeout, log_path, offset):
 
 def _model_backend(model: object) -> tuple[str, str]:
     if is_functiongemma_model(model):
-        return "venom_core.services.functiongemma.worker", "functiongemma-training"
+        return (
+            "venom_module_academy.services.functiongemma.worker",
+            "functiongemma-training",
+        )
     if is_gemma_model(model):
-        return "venom_core.services.gemma4_operator.training_worker", "gemma-training"
-    return "venom_core.services.granite_operator.worker", "granite-training"
+        return (
+            "venom_module_academy.services.gemma4_operator.training_worker",
+            "gemma-training",
+        )
+    return "venom_module_academy.services.granite_operator.worker", "granite-training"
 
 
 def run_stage(host, request, result, *, run_id, timeout, children):
@@ -114,7 +124,7 @@ def run_stage(host, request, result, *, run_id, timeout, children):
         "TRANSFORMERS_OFFLINE": "1",
         "TOKENIZERS_PARALLELISM": "false",
         "VENOM_GEMMA_LOCAL_NF4": "1" if host.get("execution") == "local" else "0",
-        "PYTHONPATH": host["code_root"],
+        "PYTHONPATH": worker_pythonpath(host["code_root"]),
     }
     lock_fd = int(os.environ["REMOTE_TRAINING_GPU_LOCK_FD"])
     argv = [
@@ -152,7 +162,7 @@ def _stage_qualification(
     identity: dict, final: dict, first: dict, hashes: dict
 ) -> dict:
     if is_gemma_model(identity.get("model")):
-        from venom_core.services.gemma4_operator.training import (
+        from venom_module_academy.services.gemma4_operator.training import (
             qualification as gemma_qualification,
         )
 
@@ -164,12 +174,12 @@ def _require_stage_qualification(
     identity: dict, receipt: dict, fingerprint: str
 ) -> None:
     if is_functiongemma_model(identity.get("model")):
-        from venom_core.services.functiongemma.execution import require_proof
+        from venom_module_academy.services.functiongemma.execution import require_proof
 
         require_proof(receipt, fingerprint)
         return
     if is_gemma_model(identity.get("model")):
-        from venom_core.services.gemma4_operator.training import (
+        from venom_module_academy.services.gemma4_operator.training import (
             require_qualification as gemma_require,
         )
 
@@ -465,7 +475,9 @@ def execute(request: dict) -> dict:
             ),
         ):
             if is_functiongemma_model(identity["model"]):
-                from venom_core.services.functiongemma.execution import coordinate
+                from venom_module_academy.services.functiongemma.execution import (
+                    coordinate,
+                )
 
                 return coordinate(
                     request,

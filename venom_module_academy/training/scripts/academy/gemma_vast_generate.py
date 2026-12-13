@@ -7,9 +7,12 @@ import os
 import sys
 from pathlib import Path
 
-from venom_core.services.gemma4_operator.profile import MODEL, REVISION
-from venom_core.services.gemma4_operator.training import verified_checkpoint
 from venom_core.services.runtime_admission import RuntimeAdmission
+from venom_module_academy.services.gemma4_operator.profile import MODEL, REVISION
+from venom_module_academy.services.gemma4_operator.training import verified_checkpoint
+from venom_module_academy.services.granite_operator.contract import file_digest
+from venom_module_academy.services.layout import worker_pythonpath
+from venom_module_academy.services.model_worker_identity import MODEL_SERVICES
 from venom_module_academy.services.remote_training.bundles import sha256
 from venom_module_academy.services.remote_training.client import validate_run_id
 from venom_module_academy.services.remote_training.host import load_host
@@ -117,9 +120,9 @@ def generate(job, host, checkpoint, snapshot_result):
         },
         "gpu": torch.cuda.get_device_name(0),
         "python": sys.version,
-        "evaluator": sha256(Path(__file__)),
-        "worker": sha256(
-            Path("venom_core/services/gemma4_operator/training_worker.py")
+        "evaluator": file_digest(Path(__file__)),
+        "worker": file_digest(
+            MODEL_SERVICES / "gemma4_operator" / "training_worker.py"
         ),
     }
     for arm in _ARMS:
@@ -143,6 +146,7 @@ def main():
         if os.environ.get("VENOM_GEMMA_EVAL_REEXEC") == "1":
             raise ValueError("worker_interpreter_mismatch")
         os.environ["VENOM_GEMMA_EVAL_REEXEC"] = "1"
+        os.environ["PYTHONPATH"] = worker_pythonpath(host["code_root"])
         os.execv(
             host["worker_python"],
             [

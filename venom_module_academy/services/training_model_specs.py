@@ -5,26 +5,25 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
+from venom_module_academy.services.gemma4_operator.profile import (
+    BOLT_MODEL,
+    E4B_MODEL,
+    PINNED_REVISIONS,
+    loader_for_model,
+)
+from venom_module_academy.services.gemma4_operator.profile import MODEL as GEMMA_12B
+from venom_module_academy.services.gemma4_operator.training import (
+    GemmaTrainingRecipe,
+    dependency_spec,
+    resource_recommendations,
+    target_modules_for,
+)
 from venom_module_academy.services.training_experiments.profiles import (
     MODEL as OMNI_MODEL,
 )
 from venom_module_academy.training.scripts.academy.omni_pl_chat_recipe import (
     DEFAULT_RECIPE,
     LANGUAGE_TARGET_MODULES,
-)
-
-from venom_core.services.gemma4_operator.profile import (
-    BOLT_MODEL,
-    E4B_MODEL,
-    PINNED_REVISIONS,
-    loader_for_model,
-)
-from venom_core.services.gemma4_operator.profile import MODEL as GEMMA_12B
-from venom_core.services.gemma4_operator.training import (
-    GemmaTrainingRecipe,
-    dependency_spec,
-    resource_recommendations,
-    target_modules_for,
 )
 
 

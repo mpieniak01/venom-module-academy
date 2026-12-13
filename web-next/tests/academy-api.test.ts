@@ -1,9 +1,61 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveAcademyApiErrorMessage, uploadDatasetFiles } from "../lib/academy-api";
+import {
+  datasetConversionDownloadUrl,
+  resolveAcademyApiErrorMessage,
+  uploadDatasetConversionFiles,
+  uploadDatasetFiles,
+} from "../lib/academy-api";
+import { campaignReportUrl, listCampaigns } from "../lib/academy-campaign-api";
+import { listExperimentProfiles } from "../lib/academy-experiments-api";
 import { ApiError } from "@/lib/api-client";
 
 describe("academy api helpers", () => {
+  it("uses the local admin origin for guarded operations only from a loopback panel", async (context) => {
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const calls: string[] = [];
+    context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return Response.json({ status: "success", profiles: [] });
+    });
+    const profile = process.env.NEXT_PUBLIC_TRANSPORT_PROFILE;
+    const origin = process.env.NEXT_PUBLIC_LOCAL_ADMIN_API_ORIGIN;
+    context.after(() => {
+      if (profile === undefined) delete process.env.NEXT_PUBLIC_TRANSPORT_PROFILE;
+      else process.env.NEXT_PUBLIC_TRANSPORT_PROFILE = profile;
+      if (origin === undefined) delete process.env.NEXT_PUBLIC_LOCAL_ADMIN_API_ORIGIN;
+      else process.env.NEXT_PUBLIC_LOCAL_ADMIN_API_ORIGIN = origin;
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    });
+    function setPanelLocation(address: string) {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: { location: new URL(address) },
+      });
+    }
+    const adminOrigin = "http://127.0.0.1:8800";
+    process.env.NEXT_PUBLIC_TRANSPORT_PROFILE = "trusted_lan";
+    process.env.NEXT_PUBLIC_LOCAL_ADMIN_API_ORIGIN = adminOrigin;
+    setPanelLocation("http://127.0.0.1:3300");
+
+    await listExperimentProfiles();
+    await listCampaigns();
+    await uploadDatasetConversionFiles({ files: [new File(["test"], "sample.txt")] });
+    const base = `${adminOrigin}/api/v1/academy`;
+    assert.deepEqual(calls, [
+      `${base}/experiments/profiles`,
+      `${base}/experiments/campaigns`,
+      `${base}/dataset/conversion/upload`,
+    ]);
+    assert.equal(campaignReportUrl("current"), `${base}/experiments/campaigns/current/report`);
+    assert.equal(datasetConversionDownloadUrl("example"), `${base}/dataset/conversion/files/example/download`);
+
+    setPanelLocation("http://192.168.1.10:3300");
+    await listExperimentProfiles();
+    assert.equal(calls.at(-1), "/api/v1/academy/experiments/profiles");
+  });
+
   it("formats structured validation detail with requested context", () => {
     const error = new ApiError("Request failed: 400", 400, {
       detail: {

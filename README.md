@@ -4,7 +4,7 @@ Academy jest opcjonalnym modułem Venoma do szkolenia modeli i adapterów. Obsł
 
 ## Wersja próbna
 
-Moduł wymaga Venoma 1.11.0 z kontraktem modeli i zadań operatora z [PR #666](https://github.com/mpieniak01/Venom/pull/666). Do przejęcia Academy potrzebny jest również kandydat Venoma z PR 3. Uruchom próbę na izolowanej instalacji Venoma z osobnymi katalogami stanu. Host przygotowuje `app.state.academy_host_context` z ustawieniami, magazynami, menedżerem modeli i dostępem do kernela przed startem cyklu życia routerów. Proces Venoma z aktywnym kontrolerem Academy może mieć tylko jednego właściciela zleceń.
+Moduł wymaga Venoma 1.11.0 z kontraktem modeli i zadań operatora z [PR #666](https://github.com/mpieniak01/Venom/pull/666). Do przejęcia Academy potrzebny jest również kandydat Venoma z PR 3. Uruchom próbę na izolowanej instalacji Venoma z osobnymi katalogami stanu. Host przygotowuje `app.state.academy_host_context` z ustawieniami, magazynami, menedżerem modeli i dostępem do kernela przed startem cyklu życia routerów. Proces Venoma z aktywnym kontrolerem Academy może mieć tylko jednego właściciela zleceń. Przy istniejącej instalacji lokalnego pracownika zachowaj `ACADEMY_USE_LOCAL_RUNTIME=true`. Dla prób na CPU ustaw także `ACADEMY_ENABLE_GPU=false`.
 
 Umieść przypiętą rewizję tego repozytorium pod `modules/venom-module-academy` w katalogu Venoma. Z katalogu Venoma zainstaluj pakiet w środowisku hosta.
 
@@ -15,6 +15,8 @@ Umieść przypiętą rewizję tego repozytorium pod `modules/venom-module-academ
 Dla profilu szkoleniowego istnieje osobna lista `requirements-academy.txt` w module. Zachowaj istniejące środowisko Pythona pracownika i konfigurację kontrolerów. Niezależny wheel zawiera backend oraz pliki wykonywane przez pracowników. Manifest i frontend są dostarczane w tym samym wydaniu repozytorium.
 
 Do istniejącego `API_OPTIONAL_MODULES` dopisz `manifest:/ścieżka/do/venom/modules/venom-module-academy/module.json`. Backend włącz przez `ENABLE_ACADEMY=1`. Dostępność panelu z menu ustaw przez `NEXT_PUBLIC_FEATURE_ACADEMY=1`; po zmianie zbuduj konfigurację opcjonalnych modułów Web Venoma. Dotychczasowe adresy `/academy` i `/api/v1/academy/*` pozostają kontraktem. Przez krótki czas startu trasom treningowym odpowiada HTTP 503; diagnostyka modułu pokazuje stan inicjalizacji.
+
+CI sprawdza pakiet i panel na przypiętej rewizji hosta. Zgodność obecnych 59 adresów i 62 operacji API z Venomem sprzed przełączenia utrwala [kontrakt Academy v1](openapi/academy-v1.json).
 
 ## Wspólne pliki i podgląd przełączenia
 

@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CORE_COMMIT: ab68ac33a0712beb0905ef12751a8cc0131f2639
+  CORE_COMMIT: 6be0f6e4831bcd662d42a87e868bcd5e3f43c885
 
 jobs:
   backend:
@@ -31,7 +31,7 @@ jobs:
           python -m pip install "$RUNNER_TEMP/academy-dist/"*.whl
       - name: Test installed Academy and API contract
         working-directory: host
-        run: VENOM_CORE_ROOT="$PWD" python -m pytest -q --import-mode=importlib ../tests
+        run: python -m pytest -q --import-mode=importlib ../tests
 
   web:
     runs-on: ubuntu-latest
@@ -64,4 +64,22 @@ jobs:
           web=optional-modules/venom-module-academy
           node_modules/.bin/eslint --no-ignore --max-warnings 0 "$web"
           node --import tsx --import ./tests/component-test-setup.ts --test --test-concurrency=1 "$web"/tests/*.test.ts "$web"/tests/*.test.tsx
-          node_modules/.bin/playwright test --config "$web/playwright.config.ts" --list
+      - name: Install Chromium
+        working-directory: host/web-next
+        run: node_modules/.bin/playwright install --with-deps chromium
+      - name: Exercise the Academy route in the Venom Web host
+        working-directory: host/web-next
+        env:
+          ACADEMY_E2E_START_WEB: "1"
+          BASE_URL: http://127.0.0.1:3300
+          NEXT_PUBLIC_FEATURE_ACADEMY: "1"
+          NEXT_PLAYWRIGHT_DISABLE_SSR_API: "1"
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: node_modules/.bin/playwright test --config optional-modules/venom-module-academy/playwright.config.ts --workers=2
+      - name: Upload browser test results
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: academy-playwright-results
+          path: host/web-next/test-results/
+          if-no-files-found: ignore

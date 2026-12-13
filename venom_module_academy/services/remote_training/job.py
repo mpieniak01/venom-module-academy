@@ -7,13 +7,12 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from venom_module_academy.services.layout import CORE_ROOT
-
-from venom_core.services.granite_operator.contract import (
+from venom_module_academy.services.granite_operator.contract import (
     TrainingProfile,
     digest,
     load_dataset,
 )
+from venom_module_academy.services.layout import CORE_ROOT
 
 from .bundles import (
     _source,
@@ -66,7 +65,7 @@ def prepare(
 
     raw_profile = json.loads(operator_path(profile_path).read_text())
     if is_functiongemma_model(raw_profile.get("model")):
-        from venom_core.services.functiongemma.execution import pack
+        from venom_module_academy.services.functiongemma.execution import pack
 
         if (
             dataset != "domain"
@@ -111,7 +110,7 @@ def prepare(
     # Deferred import: packaging can use the qualified tokenizer component, not CUDA.
     from transformers import AutoTokenizer
 
-    from venom_core.services.granite_operator.engine import encoded_rows
+    from venom_module_academy.services.granite_operator.engine import encoded_rows
 
     tokenizer = AutoTokenizer.from_pretrained(snapshot, local_files_only=True)
     encoding_sha = digest(encoded_rows(rows, tokenizer, profile))

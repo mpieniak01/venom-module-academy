@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { auditFixture, blockedAuditFixture } from "./fixtures/academy-data-audit";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import AcademyPage from "../page";
+import { AcademyDashboard } from "../components/academy/academy-dashboard";
 import { readQualityPolicy } from "../components/academy/campaign-quality-policy";
 import { CampaignPanel } from "../components/academy/campaign-panel";
 import type { Campaign, CampaignRequest } from "../lib/academy-campaign-api";
@@ -74,6 +75,15 @@ function serve(
 }
 
 describe("Academy campaigns", () => {
+  it("shows an initial request error and finishes loading", async (context) => {
+    context.mock.method(console, "error", () => {});
+    context.mock.method(globalThis, "fetch", async () => {
+      throw new Error("academy offline");
+    });
+    render(<AcademyDashboard />);
+    await screen.findByText(/academy offline/);
+  });
+
   it("pins the real parent as a protected quality reference", () => {
     const data = new FormData();
     data.set("quality-policy-enabled", "on");

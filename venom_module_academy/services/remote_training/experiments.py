@@ -6,14 +6,13 @@ import argparse
 import json
 from pathlib import Path
 
-from venom_module_academy.services.layout import CORE_ROOT
-
-from venom_core.services.granite_operator.contract import (
+from venom_module_academy.services.granite_operator.contract import (
     MODEL,
     REVISION,
     TrainingProfile,
     write_json,
 )
+from venom_module_academy.services.layout import CORE_ROOT
 
 from .artifacts import inspect_artifacts, verify_result_bundle
 from .bundles import _source, sha256, validate_run_id, verify_bundle

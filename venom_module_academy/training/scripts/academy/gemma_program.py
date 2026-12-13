@@ -12,16 +12,18 @@ from decimal import Decimal
 from pathlib import Path
 from zipfile import ZipFile
 
-from venom_core.services.gemma4_operator.data_release import build_release
-from venom_core.services.gemma4_operator.encoding import validate_encoded_release
-from venom_core.services.gemma4_operator.material import digest
-from venom_core.services.gemma4_operator.profile import MODEL, GemmaProfile
-from venom_core.services.gemma4_operator.training import (
+from venom_module_academy.services.gemma4_operator.data_release import build_release
+from venom_module_academy.services.gemma4_operator.encoding import (
+    validate_encoded_release,
+)
+from venom_module_academy.services.gemma4_operator.material import digest
+from venom_module_academy.services.gemma4_operator.profile import MODEL, GemmaProfile
+from venom_module_academy.services.gemma4_operator.training import (
     CONTINUATION_HASH,
     CONTINUATION_RECEIPT,
     recipe_from_identity,
 )
-from venom_core.services.granite_operator.sampling import FamilyEpochOrder
+from venom_module_academy.services.granite_operator.sampling import FamilyEpochOrder
 from venom_module_academy.services.remote_training.bundles import sha256
 from venom_module_academy.services.remote_training.lifecycle import (
     atomic_json,

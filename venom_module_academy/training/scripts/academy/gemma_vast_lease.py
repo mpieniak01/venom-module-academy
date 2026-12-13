@@ -9,6 +9,7 @@ from pathlib import Path
 
 from venom_core.infrastructure.providers.vast.client import ssh_fingerprint
 from venom_core.services.vast_environments.ssh import ssh_args
+from venom_module_academy.services.layout import CORE_ROOT
 from venom_module_academy.services.training_experiments.remote_text_vast import (
     _host_values,
 )
@@ -29,26 +30,31 @@ _CODE = (
 )
 
 
-def _check_code(commit):
-    # A clean tracked status alone cannot prove that a new worker was included.
-    def git(*args):
-        try:
-            return subprocess.run(
-                ["git", *args], capture_output=True, check=True, timeout=10
-            ).stdout.strip()
-        except subprocess.SubprocessError:
-            raise ValueError("controller_worker_not_pinned") from None
+def _git(*args: str) -> bytes:
+    try:
+        return subprocess.run(
+            ["git", *args], cwd=CORE_ROOT, capture_output=True, check=True, timeout=10
+        ).stdout
+    except subprocess.SubprocessError:
+        raise ValueError("controller_worker_not_pinned") from None
 
+
+def pinned_source_checksum(commit: str, path: str) -> str:
+    """Observe the reviewed remote source at the pinned release."""
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or path not in _CODE:
+        raise ValueError("controller_commit_mismatch")
+    return hashlib.sha256(_git("cat-file", "blob", f"{commit}:{path}")).hexdigest()
+
+
+def _check_code(commit: str) -> None:
     if (
         not re.fullmatch(r"[a-f0-9]{40}", commit)
-        or git("rev-parse", "--verify", f"{commit}^{{commit}}").decode() != commit
+        or _git("rev-parse", "--verify", f"{commit}^{{commit}}").strip().decode()
+        != commit
     ):
         raise ValueError("controller_commit_mismatch")
     for path in _CODE:
-        if git("rev-parse", "--verify", f"{commit}:{path}") != git(
-            "hash-object", "--", path
-        ):
-            raise ValueError("controller_worker_changed")
+        pinned_source_checksum(commit, path)
 
 
 def _known_hosts_digest(path: Path) -> str:

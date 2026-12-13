@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "venom-module-academy"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Training models and adapters with Venom Academy"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -16,6 +16,8 @@ namespaces = false
 
 [tool.setuptools.package-data]
 venom_module_academy = [
+    "training/locks/*.json",
+    "training/locks/*.txt",
     "training/scripts/academy/*.json",
     "training/scripts/academy/*.jsonl",
     "training/worker_payload/scripts/academy/*.py",

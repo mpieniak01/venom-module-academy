@@ -15,7 +15,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from venom_module_academy.services.layout import CORE_ROOT, worker_pythonpath
+from venom_module_academy.services.layout import (
+    CORE_ROOT,
+    TRAINING_LOCKS,
+    worker_pythonpath,
+)
 
 from .paths import operator_path, python_path
 
@@ -26,8 +30,8 @@ CONTROL_IMPORTS = (
     "pydantic_settings",
     "venom_core.config",
     "venom_core.services.runtime_admission",
-    "venom_core.services.granite_operator.cli",
-    "venom_core.services.functiongemma.worker",
+    "venom_module_academy.services.granite_operator.cli",
+    "venom_module_academy.services.functiongemma.worker",
     "venom_module_academy.services.remote_training.worker",
     "venom_module_academy.services.remote_training.verification",
     "venom_module_academy.services.training_experiments.remote_text_host",
@@ -37,7 +41,9 @@ CONTROL_IMPORTS = (
 
 def required_versions(code_root: Path) -> dict[str, str]:
     """Read the declared control layer, not application-wide optional dependencies."""
-    path = code_root / CONTROL_REQUIREMENTS
+    path = (
+        TRAINING_LOCKS if code_root.resolve() == CORE_ROOT else code_root
+    ) / CONTROL_REQUIREMENTS
     if path.is_symlink() or not path.is_file():
         raise ValueError("remote_training_control_requirements_missing")
     versions = {}
@@ -100,20 +106,11 @@ def inspect_control(code_root: Path) -> dict[str, Any]:
 def runtime_receipt(code_root: Path) -> dict[str, Any]:
     """Observe every locked installed version; lock bytes alone never qualify a host."""
     code_root = Path(code_root).resolve()
-    from venom_core.services.granite_operator import contract
-
-    if (
-        code_root != CORE_ROOT
-        or code_root != Path(contract.__file__).resolve().parents[3]
-    ):
+    if code_root != CORE_ROOT:
         return {"ok": False, "errors": ["code_root_mismatch"], "model_loaded": False}
     result = inspect_control(code_root)
-    json_path = (
-        code_root / "requirements/locks/granite-operator-training-linux-py314.json"
-    )
-    text_path = (
-        code_root / "requirements/locks/granite-operator-training-linux-py314.txt"
-    )
+    json_path = TRAINING_LOCKS / "granite-operator-training-linux-py314.json"
+    text_path = TRAINING_LOCKS / "granite-operator-training-linux-py314.txt"
     if json_path.is_symlink() or text_path.is_symlink():
         raise ValueError("remote_training_lock_symlink")
     metadata = json.loads(json_path.read_text())
@@ -136,7 +133,7 @@ def runtime_receipt(code_root: Path) -> dict[str, Any]:
             result["errors"].append("training_package_version_mismatch:" + name)
     result["training_lock_sha256"] = actual_hash
     result["control_requirements_sha256"] = hashlib.sha256(
-        (code_root / CONTROL_REQUIREMENTS).read_bytes()
+        (TRAINING_LOCKS / CONTROL_REQUIREMENTS).read_bytes()
     ).hexdigest()
     result["ok"] = not result["errors"]
     return result
@@ -145,7 +142,8 @@ def runtime_receipt(code_root: Path) -> dict[str, Any]:
 def check_control_environment(code_root: Path, python: Path) -> dict[str, Any]:
     """Probe the worker interpreter in a fresh process with no private env file."""
     python = python_path(python)
-    code_root = operator_path(code_root)
+    if code_root.absolute() != CORE_ROOT:
+        code_root = operator_path(code_root)
     environment = {
         **os.environ,
         "PYTHONPATH": worker_pythonpath(code_root.resolve()),

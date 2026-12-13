@@ -1,8 +1,10 @@
 """Stable evidence digests for the reviewed PR2 package relocation."""
 
+import hashlib
 from pathlib import Path
 
 from venom_core.utils.operator_files import digest
+from venom_module_academy.services.layout import MODULE_ROOT
 
 # Bind the byte-exact source after relocation to its reviewed Venom ab68ac33 digest.
 # The reviewed relocation changes imports, locators, and this digest lookup.
@@ -45,7 +47,15 @@ _RELOCATED = {
 
 def implementation_digest(path: Path) -> str:
     """Retain existing qualification only for the exact audited relocation."""
-    actual = digest(path)
+    if path.is_relative_to(MODULE_ROOT):
+        # Installed sources can live in a .codex worktree. Only trust regular
+        # files at canonical paths inside this package, never arbitrary inputs.
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("academy_worker_source_path_invalid")
+        with path.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    else:
+        actual = digest(path)
     relocated = _RELOCATED.get(path.name)
     if relocated is not None and actual == relocated[0]:
         return relocated[1]

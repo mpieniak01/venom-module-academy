@@ -12,8 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from zipfile import ZipFile
 
-from venom_core.services.gemma4_operator.profile import MODEL, REVISION
-from venom_core.services.gemma4_operator.training import require_qualification
+from venom_module_academy.services.gemma4_operator.profile import MODEL, REVISION
+from venom_module_academy.services.gemma4_operator.training import require_qualification
 from venom_module_academy.services.remote_training.artifacts import verify_result_bundle
 from venom_module_academy.services.remote_training.bundles import sha256, verify_bundle
 from venom_module_academy.services.remote_training.client import RemoteClient
@@ -42,6 +42,7 @@ from venom_module_academy.training.scripts.academy import (
 )
 from venom_module_academy.training.scripts.academy.gemma_vast_lease import (
     check_prepared,
+    pinned_source_checksum,
     qualify,
 )
 
@@ -320,10 +321,10 @@ def collect_dev(host, manifest, attempt, receipt, cfg, output):
         "do_sample": False,
         **{k: data[k] for k in ("runtime", "gpu", "python", "evaluator", "worker")},
     }
-    if profile["evaluator"] != sha256(
-        Path("scripts/academy/gemma_vast_generate.py")
-    ) or profile["worker"] != sha256(
-        Path("venom_core/services/gemma4_operator/training_worker.py")
+    if profile["evaluator"] != pinned_source_checksum(
+        cfg["commit"], "scripts/academy/gemma_vast_generate.py"
+    ) or profile["worker"] != pinned_source_checksum(
+        cfg["commit"], "venom_core/services/gemma4_operator/training_worker.py"
     ):
         raise ValueError("generation_code_mismatch")
     for arm in ("base", "candidate"):
