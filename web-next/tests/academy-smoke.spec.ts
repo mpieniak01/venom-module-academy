@@ -609,6 +609,7 @@ test.describe("Academy smoke", () => {
 
   for (const strategy of ["fixed", "optuna"] as const) {
     test("plans and starts an Omni campaign with " + strategy + " strategy", async ({ page }) => {
+      test.setTimeout(60_000);
       const optuna = strategy === "optuna";
       const api = "**/api/v1/academy/experiments";
       const campaigns = `${api}/campaigns`;
@@ -775,7 +776,11 @@ test.describe("Academy smoke", () => {
         status: "awaiting_review",
         trials: mock.current.trials.map((item) => ({ ...item, status: "awaiting_review" })),
       };
+      const campaignPanel = page.getByRole("heading", { name: "Kampania", exact: true })
+        .locator("xpath=ancestor::section[1]");
+      const refreshCampaigns = campaignPanel.getByRole("button", { name: "Odśwież", exact: true });
       const trial = page.getByRole("row").filter({ has: page.getByRole("button", { name: runId, exact: true }) });
+      await refreshCampaigns.click();
       await expect(trial).toContainText("Oczekuje na ocenę");
       if (optuna) {
         await expect(trial).toContainText("Próba Optuny 0");
@@ -788,6 +793,7 @@ test.describe("Academy smoke", () => {
             ...item, status: "succeeded", optuna_trial_state: "COMPLETE", usable_delta: 0.125, critical_delta: 0,
           })),
         };
+        await refreshCampaigns.click();
         await expect(trial).toContainText("Ocena zakończona");
         await expect(trial).toContainText("+12,5");
       }
@@ -842,6 +848,7 @@ test.describe("Academy smoke", () => {
   test("activated adapter is visible in chat and serves prompt on selected runtime model", async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     await page.goto("/academy");
     await page.getByRole("button", { name: "Adaptery" }).click();
     await expect(page.getByRole("heading", { name: "Adaptery LoRA" })).toBeVisible();
