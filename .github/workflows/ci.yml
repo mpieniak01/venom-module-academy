@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CORE_COMMIT: 6be0f6e4831bcd662d42a87e868bcd5e3f43c885
+  CORE_COMMIT: 3d27b79521cfc6be3358ab3d1976ec922b267f31
 
 jobs:
   backend:
