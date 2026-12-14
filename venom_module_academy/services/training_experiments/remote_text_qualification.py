@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -25,6 +24,7 @@ from venom_module_academy.services.remote_training.lifecycle import (
     file_lock,
     group_alive,
     process_identity,
+    validate_run_id,
 )
 from venom_module_academy.services.remote_training.paths import (
     data_directory,
@@ -45,6 +45,7 @@ from venom_module_academy.training.scripts.academy.omni_pl_chat_masks import (
 )
 
 from venom_core.core.environment_policy import ensure_data_mutation_allowed
+from venom_core.services.omni_adapter_catalog import ReferencedAdapterEntry
 from venom_core.services.runtime_admission import (
     ACADEMY_TRAINING_OWNER,
     RuntimeAdmission,
@@ -56,6 +57,8 @@ from venom_core.services.runtime_admission import (
 from . import semantic_judge_dispatch
 from .adapters import (
     AdapterEntry,
+    catalog_roots,
+    read_adapter,
     resolve_adapter,
     runner_identity,
     verify_adapter_entry,
@@ -86,9 +89,11 @@ from .remote_text_evidence import (
     read_run,
     reverify_run,
     stage_candidate,
+    verify_archived_candidate,
+    verify_local_candidate,
 )
 from .remote_text_local import collect_local, pin_local
-from .service import REPO
+from .service import REPO, ExperimentService
 from .worker import Worker
 
 _RESULT_SEAL_FILENAME = "result-seal.json"
@@ -245,16 +250,7 @@ def _stage_parent(
         parent is not None and manifest["recipe"] != parent["recipe"]
     ):
         raise ValueError("remote_text_final_parent_manifest_mismatch")
-    source = _verify_parent(binding, academy_root)
-    if source is None:
-        return None
-    target = workspace / _parent_tag(binding["step"])
-    target.mkdir(mode=0o700)
-    for name in (*ADAPTER_FILES, "hashes.json"):
-        shutil.copyfile(operator_path(source / name), target / name)
-    assert parent is not None
-    verify_initial_adapter(target, runner_identity(parent["entry"]), parent["recipe"])
-    return target
+    return _verify_parent(binding, academy_root)
 
 
 def _load_bound[Bound: (list, dict)](
@@ -820,33 +816,37 @@ def _measure(
 def _publish_adapter(
     academy_root: Path, checkpoint: Path, adapter: dict, recipe: dict
 ) -> None:
-    catalog = operator_path(academy_root / "adapters")
+    root, artifacts = catalog_roots(academy_root)
+    checkpoint = operator_path(checkpoint)
+    entry = ReferencedAdapterEntry.model_validate(
+        {
+            **adapter,
+            "schema_version": 2,
+            "artifact_path": checkpoint.relative_to(artifacts).as_posix(),
+        }
+    ).model_dump(mode="json")
+    catalog = operator_path(root / "adapters")
     catalog.mkdir(parents=True, exist_ok=True, mode=0o700)
-    destination = catalog / adapter["adapter_id"]
+    destination = operator_path(catalog / adapter["adapter_id"])
     with file_lock(catalog / ".remote-text.lock"):
-        if not destination.exists():
-            with tempfile.TemporaryDirectory(
-                prefix=".remote-text-", dir=catalog
-            ) as staging:
-                entry = Path(staging) / "entry"
-                entry.mkdir(mode=0o700)
-                for name in ADAPTER_FILES:
-                    destination_file = entry / name
-                    shutil.copyfile(checkpoint / name, destination_file)
-                    with destination_file.open("rb") as stream:
-                        os.fsync(stream.fileno())
-                atomic_json(entry / "adapter.json", adapter)
-                atomic_json(
-                    entry / "hashes.json",
-                    _model_hashes(adapter),
-                )
-                verify_initial_adapter(entry, runner_identity(adapter), recipe)
-                entry.rename(destination)
-                with data_directory(catalog) as directory:
-                    os.fsync(directory)
-        _, existing = resolve_adapter(academy_root, adapter["adapter_id"], recipe)
-        if existing != adapter:
-            raise ValueError("remote_text_final_catalog_conflict")
+        if destination.exists():
+            existing_path, existing = resolve_adapter(
+                academy_root, adapter["adapter_id"], recipe
+            )
+            if existing != adapter or existing_path not in (checkpoint, destination):
+                raise ValueError("remote_text_final_catalog_conflict")
+            return
+        verify_initial_adapter(checkpoint, runner_identity(adapter), recipe)
+        with tempfile.TemporaryDirectory(
+            prefix=".remote-text-", dir=catalog
+        ) as staging:
+            metadata = Path(staging) / "entry"
+            metadata.mkdir(mode=0o700)
+            atomic_json(metadata / "adapter.json", entry)
+            atomic_json(metadata / "hashes.json", _model_hashes(adapter))
+            metadata.rename(destination)
+            with data_directory(catalog) as directory:
+                os.fsync(directory)
 
 
 def _read_sealed_result(
@@ -938,20 +938,24 @@ def _catalog_published(
     ):
         return False
     binding = result["binding"]
-    if "parent" in binding:
-        if academy_root is None:
+    if academy_root is None:
+        if "parent" in binding:
             raise ValueError("remote_text_final_parent_catalog_required")
-        qualified = result["qualified"]
+        return True
+    qualified = result["qualified"]
+    if "parent" in binding:
         _, adapter = resolve_adapter(
             academy_root, qualified["adapter_id"], binding["parent"]["recipe"]
         )
-        if (
-            adapter["config_sha256"] != result["adapter_config_sha256"]
-            or adapter["weights_sha256"] != binding["checkpoint_sha256"]
-            or adapter["source"]
-            != {"identity": binding["run_id"], "sha256": binding["result_sha256"]}
-        ):
-            raise ValueError("remote_text_final_catalog_conflict")
+    else:
+        _, adapter = read_adapter(academy_root, qualified["adapter_id"])
+    if (
+        adapter["config_sha256"] != result["adapter_config_sha256"]
+        or adapter["weights_sha256"] != binding["checkpoint_sha256"]
+        or adapter["source"]
+        != {"identity": binding["run_id"], "sha256": binding["result_sha256"]}
+    ):
+        raise ValueError("remote_text_final_catalog_conflict")
     return True
 
 
@@ -1149,24 +1153,64 @@ def _execute_qualification(
 ) -> dict:
     if check is not None:
         check()
-    receipt = reverify_run(
-        evidence_root,
-        remote,
-        binding["run_id"],
-        remote["plan"]["budget"]["max_artifact_bytes"],
-    )
-    if receipt["archive_sha256"] != binding["archive_sha256"]:
-        raise ValueError("remote_text_final_archive_changed")
-    with tempfile.TemporaryDirectory(prefix=".final-", dir=directory) as staging:
-        workspace = Path(staging)
-        checkpoint = workspace / f"checkpoint-{binding['step']}"
-        manifest = stage_candidate(
-            evidence_root,
-            binding["run_id"],
-            binding["step"],
-            checkpoint,
-            expected_archive_sha256=binding["archive_sha256"],
+    max_bytes = remote["plan"]["budget"]["max_artifact_bytes"]
+    run_id = binding["run_id"]
+    checksum = binding["archive_sha256"]
+    step = binding["step"]
+    with ExitStack() as stack:
+        workspace = Path(
+            stack.enter_context(
+                tempfile.TemporaryDirectory(prefix=".final-", dir=directory)
+            )
         )
+        remote_checkpoint = None
+        if binding.get("source") == "local":
+            receipt, checkpoint, manifest = verify_local_candidate(
+                ExperimentService(academy_root),
+                evidence_root,
+                remote,
+                run_id,
+                step,
+                max_bytes,
+            )
+        else:
+            receipt = reverify_run(evidence_root, remote, run_id, max_bytes)
+            if receipt["archive_sha256"] != checksum:
+                raise ValueError("remote_text_final_archive_changed")
+            _CAMPAIGN_ID.validate_python(binding["campaign_id"])
+            validate_run_id(run_id)
+            archive_run = operator_path(
+                academy_root
+                / "runs"
+                / ".qualified-remote"
+                / binding["campaign_id"]
+                / run_id
+            )
+            archive_run.mkdir(parents=True, exist_ok=True, mode=0o700)
+            remote_checkpoint = operator_path(archive_run / f"checkpoint-{step}")
+            if remote_checkpoint.exists():
+                checkpoint = remote_checkpoint
+                manifest = verify_archived_candidate(
+                    evidence_root, run_id, step, checkpoint, checksum
+                )
+            else:
+                staging = Path(
+                    stack.enter_context(
+                        tempfile.TemporaryDirectory(
+                            prefix=".incoming-", dir=archive_run
+                        )
+                    )
+                )
+                checkpoint = staging / remote_checkpoint.name
+                manifest = stage_candidate(
+                    evidence_root,
+                    run_id,
+                    step,
+                    checkpoint,
+                    expected_archive_sha256=checksum,
+                )
+        if receipt["archive_sha256"] != checksum:
+            raise ValueError("remote_text_final_archive_changed")
         adapter = _adapter_identity(checkpoint, binding, manifest)
         automatic = (
             spec.conversation_review_required
@@ -1214,6 +1258,7 @@ def _execute_qualification(
             binding,
             evidence_root,
             review_receipt,
+            remote_checkpoint=remote_checkpoint,
         )
         return result
 
@@ -1229,6 +1274,8 @@ def _publish_qualified_result(
     binding: dict,
     evidence_root: Path,
     review_receipt: dict | None,
+    *,
+    remote_checkpoint: Path | None = None,
 ) -> None:
     if result["qualified"] is None:
         return
@@ -1242,7 +1289,17 @@ def _publish_qualified_result(
             adapter,
             review_receipt,
         )
-    _publish_adapter(academy_root, checkpoint, adapter, manifest["recipe"])
+    if binding.get("source") == "local":
+        with ExperimentService(academy_root).run_lock(binding["run_id"]):
+            _publish_adapter(academy_root, checkpoint, adapter, manifest["recipe"])
+    else:
+        if remote_checkpoint is not None and checkpoint != remote_checkpoint:
+            # Newly received files become the original local checkpoint.
+            checkpoint.rename(remote_checkpoint)
+            with data_directory(remote_checkpoint.parent) as directory_fd:
+                os.fsync(directory_fd)
+            checkpoint = remote_checkpoint
+        _publish_adapter(academy_root, checkpoint, adapter, manifest["recipe"])
     atomic_json(
         directory / "catalog.json",
         {"result_sha256": digest(directory / _RESULT_FILENAME)},
@@ -1455,7 +1512,7 @@ def _run_final(
         f"{checkpoint.name}={checkpoint}",
     ]
     if parent is not None:
-        command.append(f"{parent.name}={parent}")
+        command.append(f"{_parent_tag(binding['step'])}={parent}")
     data_sha = digest(data)
     log = workspace / "evaluation.log"
     evaluator(

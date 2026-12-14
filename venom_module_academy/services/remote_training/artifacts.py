@@ -14,10 +14,13 @@ from .bundles import (
     canonical,
     create_bundle,
     extract_bundle,
+    safe_relative,
     sha256,
     validate_identity,
     validate_run_id,
 )
+from .lifecycle import atomic_json
+from .paths import operator_path
 
 _ADAPTER_WEIGHTS_FILENAME = "adapter_model.safetensors"
 _IDENTITY_FILENAME = "identity.json"
@@ -32,6 +35,7 @@ ADAPTER_CONFIG = "adapter_config.json"
 MODEL_WEIGHTS = "model.safetensors"
 MODEL_CONFIG = "config.json"
 _STATUS_FILENAME = "status.json"
+_CHECKPOINT_LOCATOR = "checkpoint-location.json"
 
 
 REQUIRED_FILES = (
@@ -68,25 +72,74 @@ _CHECKPOINT_SUFFIXES = {
 }
 
 
-def _files(root: Path, include_checkpoint: bool) -> list[str]:
-    selected = []
+def record_checkpoint(root: Path, checkpoint: Path) -> None:
+    relative = operator_path(checkpoint).relative_to(operator_path(root)).as_posix()
+    _validate_checkpoint(root, relative)
+    atomic_json(root / _CHECKPOINT_LOCATOR, {"path": relative})
+
+
+def _validate_checkpoint(root: Path, relative: str) -> Path:
+    relative = safe_relative(relative)
+    if Path(relative).parts[0] != "stages":
+        raise ValueError("remote_training_checkpoint_outside_attempt")
+    return _source(root, f"{relative}/receipt.json").parent
+
+
+def _recorded_checkpoint(root: Path) -> Path | None:
+    marker = root / _CHECKPOINT_LOCATOR
+    if marker.is_symlink():
+        raise ValueError("remote_training_artifact_symlink")
+    if not marker.exists():
+        return None
+    document = _document(root, _CHECKPOINT_LOCATOR, [])
+    relative = document.get("path")
+    if not isinstance(relative, str):
+        raise ValueError("remote_training_checkpoint_location_invalid")
+    return _validate_checkpoint(root, relative)
+
+
+def result_file(root: Path, name: str) -> Path:
+    """Resolve a portable filename to the worker's original file."""
+    return _result_path(root, name, _recorded_checkpoint(root))
+
+
+def _result_path(root: Path, name: str, checkpoint: Path | None) -> Path:
+    if checkpoint is None:
+        return root / name
+    if name in {
+        ADAPTER_CONFIG,
+        _ADAPTER_WEIGHTS_FILENAME,
+        MODEL_CONFIG,
+        MODEL_WEIGHTS,
+        "generation_config.json",
+    }:
+        return checkpoint / name
+    if name.startswith("checkpoint/"):
+        return checkpoint / name.removeprefix("checkpoint/")
+    return root / name
+
+
+def _files(root: Path, include_checkpoint: bool) -> dict[str, Path]:
+    selected = {}
+    checkpoint = _recorded_checkpoint(root)
     for name in REQUIRED_FILES + _EXTRA_FILES:
-        path = root / name
+        path = _result_path(root, name, checkpoint)
         if path.is_symlink():
             raise ValueError("remote_training_artifact_symlink")
         if path.is_file():
-            _source(root, name)
-            selected.append(name)
+            selected[name] = _source(root, path.relative_to(root).as_posix())
     if include_checkpoint:
-        selected.extend(_checkpoint_files(root))
+        if checkpoint is None:
+            selected.update(_checkpoint_files(root, _checkpoint_directory(root)))
+        else:
+            selected.update(_checkpoint_files(root, checkpoint, portable=True))
     return selected
 
 
-def _checkpoint_files(root: Path) -> list[str]:
-    checkpoint = _checkpoint_directory(root)
-    if not checkpoint.exists():
-        return []
-    selected = []
+def _checkpoint_files(
+    root: Path, checkpoint: Path, *, portable: bool = False
+) -> dict[str, Path]:
+    selected = {}
     for path in sorted(checkpoint.rglob("*")):
         if path.is_symlink():
             raise ValueError("remote_training_artifact_symlink")
@@ -94,9 +147,13 @@ def _checkpoint_files(root: Path) -> list[str]:
             path.suffix in _CHECKPOINT_SUFFIXES or path == checkpoint / "README.md"
         )
         if path.is_file() and allowed:
-            name = path.relative_to(root).as_posix()
-            _source(root, name)
-            selected.append(name)
+            original = path.relative_to(root).as_posix()
+            name = (
+                f"checkpoint/{path.relative_to(checkpoint).as_posix()}"
+                if portable
+                else original
+            )
+            selected[name] = _source(root, original)
     return selected
 
 
@@ -145,9 +202,10 @@ def _document(
     errors: list[str],
     *,
     manifest_limit: int = DATA_MANIFEST_MAX_BYTES,
+    path: Path | None = None,
 ) -> dict[str, Any]:
     """Read and validate bounded JSON metadata from a result directory."""
-    path = root / name
+    path = root / name if path is None else path
     if not path.exists():
         return {}
     try:
@@ -202,8 +260,7 @@ def _check_run_documents(
 
 
 def _check_artifact_files(
-    root: Path,
-    selected: list[str],
+    selected: dict[str, Path],
     required: tuple[str, ...],
     missing: list[str],
     documents: dict[str, dict[str, Any]],
@@ -211,10 +268,10 @@ def _check_artifact_files(
 ) -> None:
     if (
         _ADAPTER_WEIGHTS_FILENAME in selected
-        and (root / _ADAPTER_WEIGHTS_FILENAME).stat().st_size == 0
+        and selected[_ADAPTER_WEIGHTS_FILENAME].stat().st_size == 0
     ):
         errors.append("adapter_empty")
-    if MODEL_WEIGHTS in selected and (root / MODEL_WEIGHTS).stat().st_size == 0:
+    if MODEL_WEIGHTS in selected and selected[MODEL_WEIGHTS].stat().st_size == 0:
         errors.append("model_empty")
     for name in (
         MODEL_CONFIG,
@@ -256,12 +313,16 @@ def inspect_artifacts(
     missing = sorted(set(required) - set(selected))
     errors: list[str] = []
     documents = {
-        name: _document(root, name, errors, manifest_limit=_manifest_limit)
+        name: _document(
+            root, name, errors, manifest_limit=_manifest_limit, path=selected[name]
+        )
+        if name in selected
+        else {}
         for name in required
         if name.endswith(".json")
     }
     state = _check_run_documents(documents, portable, run_id, missing, errors)
-    _check_artifact_files(root, selected, required, missing, documents, errors)
+    _check_artifact_files(selected, required, missing, documents, errors)
     supervisor = documents[_SUPERVISOR_FILENAME]
     status = documents[_STATUS_FILENAME]
     if _invalid_supervisor(supervisor, run_id):
@@ -284,8 +345,8 @@ def inspect_artifacts(
         "missing": missing,
         "errors": sorted(errors),
         "files": {
-            name: {"sha256": sha256(root / name), "size": (root / name).stat().st_size}
-            for name in selected
+            name: {"sha256": sha256(path), "size": path.stat().st_size}
+            for name, path in selected.items()
         },
         "local_reload_required": True,
         "activation_authorized": False,
@@ -311,12 +372,12 @@ def create_result_bundle(
         prefix=".result-evidence-", dir=destination.parent
     ) as temporary:
         staged = Path(temporary)
-        for name in _files(root, include_checkpoint):
+        for name, source in _files(root, include_checkpoint).items():
             if name == _SUPERVISOR_FILENAME and supervisor is not None:
                 continue
             target = staged / name
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.link(_source(root, name), target)
+            os.link(source, target)
         if supervisor is not None:
             proof = {
                 key: supervisor.get(key)

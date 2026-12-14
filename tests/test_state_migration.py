@@ -321,3 +321,24 @@ def test_cutover_refuses_a_different_shared_catalog(tmp_path):
         StateMigrationError, match="matching locations for native_text_adapters"
     ):
         plan_state_migration(before, after)
+
+
+def test_cutover_inventories_referenced_checkpoint_in_shared_state(tmp_path):
+    settings = {
+        "OMNI_NATIVE_TEXT_CATALOG_ROOT": "data/training/legacy/experiments",
+        "OMNI_NATIVE_TEXT_ARTIFACT_ROOT": "data/training",
+    }
+    paths = StatePaths.from_settings(tmp_path, settings)
+    current = _write(
+        tmp_path,
+        "data/training/experiments/runs/new/training/adapter_model.safetensors",
+        b"new",
+    )
+    legacy = _write(
+        tmp_path,
+        "data/training/legacy/experiments/adapters/p13/adapter_model.safetensors",
+        b"p13",
+    )
+    report = plan_state_migration(paths, checksums=True)
+    assert report["operations"] == []
+    assert set(report["checksums"]) == {str(current), str(legacy)}

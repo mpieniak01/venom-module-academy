@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 from venom_module_academy.services.granite_operator.contract import (
@@ -14,6 +13,7 @@ from venom_module_academy.services.granite_operator.contract import (
 )
 from venom_module_academy.services.layout import CORE_ROOT
 
+from .artifacts import record_checkpoint
 from .host import (
     code_identity,
     dependencies_identity,
@@ -88,9 +88,7 @@ def normalized(
     run_id: str,
 ) -> None:
     """Expose portable inference artifacts separately from host-bound resume state."""
-    checkpoint = stage / "checkpoint"
-    for name in ("adapter_model.safetensors", "adapter_config.json"):
-        shutil.copyfile(checkpoint / name, result / name)
+    record_checkpoint(result, stage / "checkpoint")
     for name, value in [
         ("identity.json", identity),
         ("profile.json", profile),
@@ -100,5 +98,3 @@ def normalized(
         ("status.json", {"state": "succeeded", "run_id": run_id, "exit_code": 0}),
     ]:
         write_json(result / name, value)
-    # Full resume state is explicit and optional at collection; no host fingerprint rewrite.
-    shutil.copytree(checkpoint, result / "checkpoint")

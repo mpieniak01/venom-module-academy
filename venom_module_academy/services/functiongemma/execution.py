@@ -14,6 +14,7 @@ from venom_module_academy.services.granite_operator.contract import (
     write_json,
 )
 from venom_module_academy.services.layout import CORE_ROOT
+from venom_module_academy.services.remote_training.artifacts import record_checkpoint
 from venom_module_academy.services.remote_training.bundles import (
     create_bundle,
     validate_identity,
@@ -170,9 +171,8 @@ def coordinate(
     checkpoint = operator_path(final["checkpoint"])
     if not checkpoint.is_relative_to(result / "stages"):
         raise ValueError("remote_training_functiongemma_checkpoint_outside_attempt")
-    shutil.copytree(checkpoint, result / "checkpoint")
+    record_checkpoint(result, checkpoint)
     _store_qualification(stage, final, result, run_root, host_binding, proof)
-    _copy_weight_export(result, recipe.method)
     write_json(result / "metrics.json", final)
     write_json(
         result / "environment.json",
@@ -224,15 +224,3 @@ def _store_qualification(stage, final, result, run_root, host_binding, proof):
         )
     else:
         shutil.copyfile(proof, result / QUALIFICATION_FILE)
-
-
-def _copy_weight_export(result, method):
-    source = result / "checkpoint"
-    names = (
-        ("model.safetensors", "config.json", "generation_config.json")
-        if method == "full"
-        else ("adapter_model.safetensors", "adapter_config.json")
-    )
-    for name in names:
-        if (source / name).is_file():
-            shutil.copyfile(source / name, result / name)

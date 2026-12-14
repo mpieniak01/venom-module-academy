@@ -27,7 +27,7 @@ _RELOCATED_SOURCES: dict[str, tuple[str, str]] = {
         "3b75783e7bc673c987c5f5f518a1160bf054816f0bebfc1f4891cbb25b3a77da",
     ),
     "venom_core/services/functiongemma/execution.py": (
-        "4259ccf9487cb825d41f3cb920714e9e64346c4b2382136096642a3d30493323",
+        "9cb55eaee1aae7c21618df06a9a637b1182f3e38430546a0c289f83da8c5eb86",
         "1e3759df68186f3f6ea9470617e4b654ba38dbe37a462d220b2c49dae5b42291",
     ),
     "venom_core/services/functiongemma/profile.py": (

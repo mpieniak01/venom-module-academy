@@ -24,11 +24,11 @@ Academy i Venom na jednym komputerze odczytują te same lokalne pliki. Udostępn
 
 - Historia treningów korzysta z `data/training/jobs.jsonl`. Pierwotne ścieżki obejmują rejestr uploadów pod `ACADEMY_TRAINING_DIR/uploads`, bazę prób `experiments/runs.sqlite3`, snapshoty prób i stan kampanii pod `experiments`.
 - Dane użytkowników i wyniki konwersji zachowują `ACADEMY_USER_DATA_DIR` i `ACADEMY_CONVERSION_OUTPUT_DIR`. Samouczenie korzysta z `${STORAGE_PREFIX}/data/academy/self_learning`.
-- Współdzielone modele i adaptery korzystają z `ACADEMY_MODELS_DIR` i `OMNI_NATIVE_TEXT_CATALOG_ROOT`. Aktywny adapter Venoma używa `data/training/active_adapter.json`.
+- Modele korzystają z `ACADEMY_MODELS_DIR`. Wspólny rejestr adapterów wskazuje `OMNI_NATIVE_TEXT_CATALOG_ROOT`. Nowe wpisy wskazują oryginalne checkpointy względem `OMNI_NATIVE_TEXT_ARTIFACT_ROOT`. Przy braku tej wartości punktem odniesienia jest katalog rejestru. Aktywny adapter Venoma używa `data/training/active_adapter.json`.
 - Stan dostawców i rezerwacji pozostaje pod `${VENOM_RUNTIME_STATE_ROOT}/vast` i `${VENOM_RUNTIME_STATE_ROOT}/openrouter/academy-review-reservations`. Zachowaj też skonfigurowane katalogi audytu sędziów oraz ścieżki lokalnych pracowników i rejestrów wyników.
 - Manifest ma pustą listę `state_files`, ponieważ Academy korzysta z istniejących ścieżek i nie tworzy stanu w odrębnym katalogu zarządzanym przez rejestr modułów.
 
-Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej konfiguracji przekaż ustawienia efektywne przez powtarzane `--setting NAZWA=wartość`, w tym `ENVIRONMENT_ROLE`. Jeśli Venom ma skonfigurowany wspólny katalog natywnych adapterów, przekaż również `OMNI_NATIVE_TEXT_CATALOG_ROOT`. Podgląd uwzględni jego podkatalog `adapters` i dotychczasowy plik wyboru adaptera. Na izolowanej kopii dodaj `--checksums`, aby porównać liczbę rekordów i SHA-256 plików. Tryb podglądu nie kopiuje i nie zapisuje danych.
+Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej konfiguracji przekaż ustawienia efektywne przez powtarzane `--setting NAZWA=wartość`, w tym `ENVIRONMENT_ROLE`. Jeśli Venom ma skonfigurowany wspólny katalog natywnych adapterów, przekaż również `OMNI_NATIVE_TEXT_CATALOG_ROOT` i skonfigurowane `OMNI_NATIVE_TEXT_ARTIFACT_ROOT`. Podgląd uwzględni podkatalog `adapters`, zasób checkpointów i dotychczasowy plik wyboru adaptera. Po wstrzymaniu zapisu dodaj `--checksums`, aby porównać liczbę plików i ich SHA-256 bezpośrednio w dotychczasowych katalogach. Podgląd otwiera pliki w trybie odczytu.
 
 ```bash
 .venv/bin/python -m venom_module_academy.migration --repo-root "$PWD"

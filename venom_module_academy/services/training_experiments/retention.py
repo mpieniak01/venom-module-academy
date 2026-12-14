@@ -18,6 +18,10 @@ from venom_module_academy.services.remote_training.paths import (
     operator_path,
 )
 
+from venom_core.services.omni_adapter_catalog import ReferencedAdapterEntry
+
+from .adapters import catalog_roots
+
 _CHECKPOINT = re.compile(r"checkpoint-[1-9]\d*\Z", re.ASCII)
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 _BINARY_FILES = (
@@ -31,6 +35,8 @@ _JSON_LIMIT = 16 * 1024 * 1024
 
 
 class ExperimentArtifacts(Protocol):
+    root: Path
+
     def run_dir(self, run_id: str) -> Path: ...
 
     def run_lock(self, run_id: str) -> AbstractContextManager[Any]: ...
@@ -76,6 +82,29 @@ def file_fingerprint(path: Path) -> str:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _referenced_runs(root: Path) -> set[str]:
+    catalog_root, artifacts = catalog_roots(root)
+    runs = operator_path(root / "runs")
+    catalog = operator_path(catalog_root / "adapters")
+    if not catalog.exists() or not runs.is_relative_to(artifacts):
+        return set()
+    relative_runs = runs.relative_to(artifacts)
+    protected = set()
+    for entry in catalog.iterdir():
+        if entry.name.startswith(".") or not entry.is_dir():
+            continue
+        metadata = read_object(operator_path(entry / "adapter.json"))
+        if metadata["schema_version"] == 2:
+            locator = Path(
+                ReferencedAdapterEntry.model_validate(metadata).artifact_path
+            )
+            if locator.is_relative_to(relative_runs):
+                run = locator.relative_to(relative_runs)
+                if run.parts:
+                    protected.add(run.parts[0])
+    return protected
+
+
 def protected_runs(experiments: ExperimentArtifacts) -> set[str]:
     runs = []
     for view in experiments.list_runs():
@@ -96,7 +125,7 @@ def protected_runs(experiments: ExperimentArtifacts) -> set[str]:
         for run in runs
         if isinstance(run.get("parent_run_id"), str)
     )
-    return protected
+    return protected | _referenced_runs(experiments.root)
 
 
 def _verify_run(experiments: ExperimentArtifacts, campaign: dict, trial: dict) -> Path:
@@ -203,6 +232,8 @@ class Retention:
         files: list[dict] = []
         for run_id, trial in self._eligible(state).items():
             with self.experiments.run_lock(run_id):
+                if run_id in _referenced_runs(self.experiments.root):
+                    raise ValueError("campaign_retention_protection_changed")
                 run_dir = _verify_run(self.experiments, state, trial)
                 files.extend(_candidate_files(run_dir, run_id))
         payload = {
@@ -280,6 +311,8 @@ class Retention:
             if run_id in protected_runs(self.experiments):
                 raise ValueError("campaign_retention_protection_changed")
             with self.experiments.run_lock(run_id):
+                if run_id in _referenced_runs(self.experiments.root):
+                    raise ValueError("campaign_retention_protection_changed")
                 run_dir = _verify_run(self.experiments, state, eligible[run_id])
                 for file in files:
                     outcome = _remove_file(run_dir, file, allow_absent=recovering)

@@ -42,6 +42,7 @@ from .profiles import (
     parse_rows,
     read_json,
     resolve_input,
+    rows,
     stable_hash,
 )
 from .quality_native import evaluation_identity
@@ -71,6 +72,7 @@ _RESULT_FILENAME = "result.json"
 
 if TYPE_CHECKING:
     from .campaign import CampaignService
+    from .service import ExperimentService
 
 _BUNDLE = "bundle.json"
 _ARCHIVE = "evidence.tar"
@@ -262,6 +264,48 @@ def _add_metadata(archive: tarfile.TarFile, body: dict) -> None:
     archive.addfile(info, io.BytesIO(payload))
 
 
+def _run_inventory(
+    experiments: ExperimentService,
+    state: dict,
+    trial: dict,
+    *,
+    deadline: float | None = None,
+) -> tuple[dict, dict[str, Path]]:
+    run_id = trial["run_id"]
+    campaign_id = state["campaign_id"]
+    directory = operator_path(experiments.run_dir(run_id))
+    run = read_json(directory / "state.json")
+    if run["campaign_id"] != campaign_id or run["status"] != "succeeded":
+        raise ValueError("remote_text_evidence_run_identity_mismatch")
+    attempt = _attempt(run["attempt"])
+    result = read_json(directory / _RESULT_FILENAME)
+    if digest(directory / _RESULT_FILENAME) != _sha(trial["result_sha256"]):
+        raise ValueError("remote_text_evidence_result_changed")
+    names, resume_step = _source_entries(directory, trial, attempt, result)
+    profile = read_json(directory / _MANIFEST_FILENAME)["profile"]
+    sources = {name: directory / name for name in names}
+    sources[_DEV] = resolve_input(experiments.root, profile["dev"])
+    files = {}
+    for name in sorted(sources):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("remote_text_evidence_fetch_timeout")
+        files[name] = _file_identity(sources[name])
+    if files[_DEV]["sha256"] != _sha(profile["dev_sha256"]):
+        raise ValueError("remote_text_evidence_dev_changed")
+    body = {
+        "schema_version": 1,
+        "campaign_id": campaign_id,
+        "run_id": run_id,
+        "attempt": attempt,
+        "plan_sha256": _sha(state["plan"]["plan_sha256"]),
+        "profile_identity": _sha(state["plan"]["profile_identity"]),
+        "result_sha256": trial["result_sha256"],
+        "latest_resume_step": resume_step,
+        "files": files,
+    }
+    return body, sources
+
+
 def export_run(
     service: CampaignService, campaign_id: str, run_id: str, output: BinaryIO
 ) -> None:
@@ -270,32 +314,8 @@ def export_run(
     trial = _trial(state, run_id)
     experiments = service.experiments
     with experiments.run_lock(run_id):
-        directory = operator_path(experiments.run_dir(run_id))
-        run = read_json(directory / "state.json")
-        if run["campaign_id"] != campaign_id or run["status"] != "succeeded":
-            raise ValueError("remote_text_evidence_run_identity_mismatch")
-        attempt = _attempt(run["attempt"])
-        result = read_json(directory / _RESULT_FILENAME)
-        if digest(directory / _RESULT_FILENAME) != _sha(trial["result_sha256"]):
-            raise ValueError("remote_text_evidence_result_changed")
-        names, resume_step = _source_entries(directory, trial, attempt, result)
-        profile = read_json(directory / _MANIFEST_FILENAME)["profile"]
-        sources = {name: directory / name for name in names}
-        sources[_DEV] = resolve_input(experiments.root, profile["dev"])
-        files = {name: _file_identity(sources[name]) for name in sorted(sources)}
-        if files[_DEV]["sha256"] != _sha(profile["dev_sha256"]):
-            raise ValueError("remote_text_evidence_dev_changed")
-        body = {
-            "schema_version": 1,
-            "campaign_id": campaign_id,
-            "run_id": run_id,
-            "attempt": attempt,
-            "plan_sha256": _sha(state["plan"]["plan_sha256"]),
-            "profile_identity": _sha(state["plan"]["profile_identity"]),
-            "result_sha256": trial["result_sha256"],
-            "latest_resume_step": resume_step,
-            "files": files,
-        }
+        body, sources = _run_inventory(experiments, state, trial)
+        files = body["files"]
         with tarfile.open(
             fileobj=output, mode="w|", format=tarfile.USTAR_FORMAT
         ) as archive:
@@ -555,28 +575,24 @@ def _legacy_dev_sha256(cases: list[dict]) -> str:
 
 
 def _verify_dev(
-    archive: tarfile.TarFile,
-    members: dict[str, tarfile.TarInfo],
+    read_cases: Callable[[str], list[dict]],
     files: dict,
     manifest: dict,
     generations: list[str],
 ) -> None:
     expected = _sha(manifest["profile"]["dev_sha256"])
-    if _DEV in members:
+    if _DEV in files:
         if files[_DEV]["sha256"] != expected:
             raise ValueError("remote_text_evidence_dev_changed")
-        cases = _read_rows(archive, members[_DEV])
+        cases = read_cases(_DEV)
     else:
-        cases = [
-            row["case"]
-            for row in _read_rows(archive, members[f"{generations[0]}/blind.jsonl"])
-        ]
+        cases = [row["case"] for row in read_cases(f"{generations[0]}/blind.jsonl")]
         if _legacy_dev_sha256(cases) != expected:
             raise ValueError("remote_text_evidence_legacy_dev_unverified")
     validate_dev_cases(cases)
     validate_calibration(manifest["calibration"], expected, cases)
     for name in generations:
-        blind = _read_rows(archive, members[f"{name}/blind.jsonl"])
+        blind = read_cases(f"{name}/blind.jsonl")
         if [row["case"] for row in blind] != cases:
             raise ValueError("remote_text_evidence_dev_cases_changed")
 
@@ -584,21 +600,34 @@ def _verify_dev(
 def _restore_evidence(
     archive: tarfile.TarFile, body: dict, state: dict, trial: dict, max_bytes: int
 ) -> dict:
-    attempt = _verify_bundle_identity(body, state, trial)
     files = body["files"]
     _verify_inventory(files, max_bytes)
     members = _verify_members(archive, files)
+    return _receipt_body(
+        body,
+        state,
+        trial,
+        lambda name: _read_metadata(archive, members[name]),
+        lambda name: _read_rows(archive, members[name]),
+    )
 
-    def metadata(name: str) -> dict:
-        return _read_metadata(archive, members[name])
 
+def _receipt_body(
+    body: dict,
+    state: dict,
+    trial: dict,
+    metadata: Callable[[str], dict],
+    read_cases: Callable[[str], list[dict]],
+) -> dict:
+    attempt = _verify_bundle_identity(body, state, trial)
+    files = body["files"]
     manifest = _verified_manifest(metadata, body)
     result = _verified_result(metadata, "", body["result_sha256"], files, manifest)
     steps = _expected_steps(trial)
     generations = [_generation(attempt, step) for step in steps]
     if not generations:
         generations = [_generation(attempt, None)]
-    _verify_dev(archive, members, files, manifest, generations)
+    _verify_dev(read_cases, files, manifest, generations)
     checkpoints = []
     if steps:
         for step, result_sha in steps.items():
@@ -675,13 +704,25 @@ def _run_directory(evidence_root: Path, run_id: str) -> Path:
 
 
 def read_run(evidence_root: Path, run_id: str) -> dict:
-    """Return the published receipt only while its underlying archive is intact."""
+    """Read an archive-backed receipt or a sealed local evidence receipt."""
     directory = _run_directory(evidence_root, run_id)
     receipt = read_json(directory / _RECEIPT)
+    if receipt["run_id"] != run_id:
+        raise ValueError("remote_text_evidence_receipt_conflict")
+    if receipt["archive_name"] is None and not (directory / _ARCHIVE).exists():
+        fields = {
+            key: value
+            for key, value in receipt.items()
+            if key not in {"verified_at", "archive_sha256"}
+        }
+        if receipt["archive_bytes"] != 0 or (
+            stable_hash(fields) != _sha(receipt["archive_sha256"])
+        ):
+            raise ValueError("remote_text_evidence_receipt_conflict")
+        return receipt
     artifact = _file_identity(directory / _ARCHIVE)
     if (
-        receipt["run_id"] != run_id
-        or receipt["archive_name"] != _ARCHIVE
+        receipt["archive_name"] != _ARCHIVE
         or artifact["size"] != receipt["archive_bytes"]
         or artifact["sha256"] != _sha(receipt["archive_sha256"])
     ):
@@ -690,7 +731,8 @@ def read_run(evidence_root: Path, run_id: str) -> dict:
 
 
 def artifact_path(evidence_root: Path, run_id: str) -> Path:
-    read_run(evidence_root, run_id)
+    if read_run(evidence_root, run_id)["archive_name"] != _ARCHIVE:
+        raise ValueError("remote_text_evidence_archive_required")
     return _run_directory(evidence_root, run_id) / _ARCHIVE
 
 
@@ -734,6 +776,8 @@ def _restore_candidate(stream: BinaryIO, step: int, target: Path) -> dict:
             with source, (target / name).open("xb") as output:
                 while data := source.read(1024 * 1024):
                     output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
             if digest(target / name) != files[key]["sha256"]:
                 raise ValueError("remote_text_evidence_checkpoint_changed")
     inspect_checkpoint(target)
@@ -765,6 +809,129 @@ def reverify_run(evidence_root: Path, state: dict, run_id: str, max_bytes: int) 
     if actual != {key: value for key, value in receipt.items() if key != "verified_at"}:
         raise ValueError("remote_text_evidence_receipt_conflict")
     return receipt
+
+
+def _inspect_local_run(
+    experiments: ExperimentService,
+    state: dict,
+    trial: dict,
+    max_bytes: int,
+    *,
+    deadline: float | None,
+) -> tuple[dict, dict, dict]:
+    body, sources = _run_inventory(experiments, state, trial, deadline=deadline)
+    _verify_inventory(body["files"], max_bytes)
+    receipt = {
+        **_receipt_body(
+            body,
+            state,
+            trial,
+            lambda name: read_json(sources[name]),
+            lambda name: rows(sources[name]),
+        ),
+        "archive_name": None,
+        "archive_bytes": 0,
+        "inventory_sha256": stable_hash(body["files"]),
+    }
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("remote_text_evidence_fetch_timeout")
+    return (
+        {**receipt, "archive_sha256": stable_hash(receipt)},
+        body["files"],
+        read_json(sources[_MANIFEST_FILENAME]),
+    )
+
+
+def seal_local_run(
+    service: CampaignService,
+    state: dict,
+    run_id: str,
+    evidence_root: Path,
+    max_bytes: int,
+    *,
+    timeout: int | None,
+) -> dict:
+    """Seal evidence from its original files, preserving historical archives."""
+    if type(max_bytes) is not int or not 0 < max_bytes <= MAX_BYTES:
+        raise ValueError("remote_text_evidence_size_invalid")
+    trial = _trial(state, run_id)
+    directory = _run_directory(evidence_root, run_id)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / _RECEIPT
+    with file_lock(directory / ".evidence.lock"):
+        if (directory / _ARCHIVE).exists():
+            if path.exists():
+                return reverify_run(evidence_root, state, run_id, max_bytes)
+            receipt = _verify_archive(directory / _ARCHIVE, state, trial, max_bytes)
+        else:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            with service.experiments.run_lock(run_id):
+                receipt, _, _ = _inspect_local_run(
+                    service.experiments, state, trial, max_bytes, deadline=deadline
+                )
+            if path.exists():
+                previous = read_run(evidence_root, run_id)
+                if receipt != {k: v for k, v in previous.items() if k != "verified_at"}:
+                    raise ValueError("remote_text_evidence_receipt_conflict")
+                return previous
+        receipt["verified_at"] = time.time()
+        atomic_json(path, receipt)
+        return receipt
+
+
+def _verify_candidate(checkpoint: Path, step: int, files: dict) -> None:
+    for name in (*ADAPTER_FILES, _HASHES_FILENAME):
+        entry = files.get(f"training/checkpoint-{step}/{name}")
+        if entry is None or _file_identity(checkpoint / name) != entry:
+            raise ValueError("remote_text_evidence_checkpoint_changed")
+    inspect_checkpoint(checkpoint)
+
+
+def verify_archived_candidate(
+    evidence_root: Path, run_id: str, step: int, checkpoint: Path, checksum: str
+) -> dict:
+    """Verify an existing checkpoint against a historical archive in place."""
+    path = _run_directory(evidence_root, run_id) / _ARCHIVE
+    with _regular(path) as (stream, _):
+        if _digest_stream(stream) != _sha(checksum):
+            raise ValueError("remote_text_evidence_archive_changed")
+        stream.seek(0)
+        with tarfile.open(
+            fileobj=stream, mode="r:", tarinfo=_RegularTarInfo
+        ) as archive:
+            first = archive.next()
+            if first is None or first.name != _BUNDLE:
+                raise ValueError("remote_text_evidence_manifest_invalid")
+            _verify_candidate(checkpoint, step, _read_metadata(archive, first)["files"])
+            return _read_metadata(archive, archive.getmember(_MANIFEST_FILENAME))
+
+
+def verify_local_candidate(
+    experiments: ExperimentService,
+    evidence_root: Path,
+    state: dict,
+    run_id: str,
+    step: int,
+    max_bytes: int,
+) -> tuple[dict, Path, dict]:
+    """Bind the final evaluator to the sealed original local checkpoint."""
+    checkpoint = operator_path(
+        experiments.run_dir(run_id) / "training" / f"checkpoint-{_step(step)}"
+    )
+    receipt = read_run(evidence_root, run_id)
+    if receipt["archive_name"] == _ARCHIVE:
+        receipt = reverify_run(evidence_root, state, run_id, max_bytes)
+        manifest = verify_archived_candidate(
+            evidence_root, run_id, step, checkpoint, receipt["archive_sha256"]
+        )
+    else:
+        actual, files, manifest = _inspect_local_run(
+            experiments, state, _trial(state, run_id), max_bytes, deadline=None
+        )
+        if actual != {k: v for k, v in receipt.items() if k != "verified_at"}:
+            raise ValueError("remote_text_evidence_receipt_conflict")
+        _verify_candidate(checkpoint, step, files)
+    return receipt, checkpoint, manifest
 
 
 def sync_run(

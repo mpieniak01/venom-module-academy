@@ -1,4 +1,4 @@
-"""Plan the in-place Academy state cutover and inventory an isolated snapshot."""
+"""Plan the Academy cutover and fingerprint the original state in place."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ _PATH_SETTINGS = {
     "ACADEMY_TRAINING_DIR",
     "ACADEMY_MODELS_DIR",
     "OMNI_NATIVE_TEXT_CATALOG_ROOT",
+    "OMNI_NATIVE_TEXT_ARTIFACT_ROOT",
     "ACADEMY_USER_DATA_DIR",
     "ACADEMY_CONVERSION_OUTPUT_DIR",
     "STORAGE_PREFIX",
@@ -83,6 +84,7 @@ class StatePaths:
     job_history: Path
     active_adapter: Path
     native_text_adapters: Path | None
+    native_text_artifacts: Path | None
     user_data: Path
     conversion_output: Path
     self_learning: Path
@@ -139,6 +141,7 @@ class StatePaths:
             for name, field in _JUDGE_AUDIT_FIELDS.items()
         }
         native_text_root = settings.get("OMNI_NATIVE_TEXT_CATALOG_ROOT", "").strip()
+        artifact_root = settings.get("OMNI_NATIVE_TEXT_ARTIFACT_ROOT", "").strip()
         paths = cls(
             training=configured("ACADEMY_TRAINING_DIR", default_training),
             job_history=repo_root / "data/training/jobs.jsonl",
@@ -147,6 +150,9 @@ class StatePaths:
                 _absolute_path(repo_root, native_text_root) / "adapters"
                 if native_text_root
                 else None
+            ),
+            native_text_artifacts=(
+                _absolute_path(repo_root, artifact_root) if artifact_root else None
             ),
             user_data=configured(
                 "ACADEMY_USER_DATA_DIR", default_training / "user_data"
@@ -221,7 +227,12 @@ def _inspect_path(
 
 
 def _check_path_collisions(locations: Mapping[str, Path | None]) -> None:
-    entries = [(name, path) for name, path in locations.items() if path is not None]
+    # The checkpoint boundary may contain several already managed locations.
+    entries = [
+        (name, path)
+        for name, path in locations.items()
+        if path is not None and name != "native_text_artifacts"
+    ]
     for (name, path), (other_name, other_path) in combinations(entries, 2):
         if (
             path == other_path
@@ -283,7 +294,7 @@ def plan_state_migration(
     *,
     checksums: bool = False,
 ) -> dict:
-    """Compare locations and optionally hash a quiescent, isolated copy of the state."""
+    """Compare locations and optionally hash the original state while writes are paused."""
     source = legacy.locations()
     target = (legacy if module is None else module).locations()
     for locations in (source, target):
@@ -312,7 +323,13 @@ def plan_state_migration(
             info = _inspect_path(path, kind)
             if info is not None:
                 identity = (info.st_dev, info.st_ino)
-                if identity in seen:
+                if identity in seen and not (
+                    seen[identity] == path
+                    and (
+                        name == "native_text_artifacts"
+                        or existing.get("native_text_artifacts") == path
+                    )
+                ):
                     raise StateMigrationError(
                         f"aliased state paths: {seen[identity]} and {path}"
                     )
@@ -327,8 +344,9 @@ def plan_state_migration(
     inventory = None
     if checksums:
         inventory = {}
-        for path in sorted(existing.values(), key=lambda item: len(item.parts)):
-            if not any(parent in existing.values() for parent in path.parents):
+        roots = set(existing.values())
+        for path in sorted(roots, key=lambda item: (len(item.parts), item)):
+            if not any(parent in roots for parent in path.parents):
                 _inventory(path, inventory)
     return {
         "dry_run": True,
@@ -363,7 +381,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--checksums",
         action="store_true",
-        help="Read and hash files, including model outputs, on an isolated copy",
+        help="Read and hash the original files in place while writes are paused",
     )
     args = parser.parse_args(argv)
     try:

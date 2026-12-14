@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .artifacts import result_file
 from .bundles import sha256
 
 MAX_UPDATES = 256
@@ -76,7 +77,7 @@ def seal_attempt(directory: Path, state: dict[str, Any]) -> None:
 
 
 def _checkpoint_evidence(attempt: Path, directory: Path) -> dict[str, Any]:
-    receipt = attempt / "result/checkpoint/receipt.json"
+    receipt = result_file(attempt / "result", "checkpoint/receipt.json")
     if not receipt.is_file():
         return {}
     if receipt.is_symlink() or receipt.stat().st_size > 8 * 1024**2:
@@ -106,9 +107,9 @@ def _artifact_hashes(attempt: Path) -> dict[str, str]:
         "qualification.json",
     )
     return {
-        name: sha256(attempt / "result" / name)
+        name: sha256(path)
         for name in names
-        if (attempt / "result" / name).exists()
+        if (path := result_file(attempt / "result", name)).exists()
     }
 
 
@@ -155,7 +156,7 @@ def verify_seal(directory: Path, proof: dict[str, Any]) -> None:
                 "metrics.json",
                 "qualification.json",
             )
-            or sha256(result / name) != checksum
+            or sha256(result_file(result, name)) != checksum
         ):
             raise ValueError("remote_training_sealed_artifact_changed")
 
