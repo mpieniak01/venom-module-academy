@@ -12,7 +12,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from venom_module_academy.services.layout import worker_pythonpath
+from venom_module_academy.services.layout import TRAINING_PROFILES, worker_pythonpath
 
 from .contract import (
     file_digest,
@@ -223,7 +223,9 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
-        "--profile", type=Path, default=Path("config/granite_operator_profile.json")
+        "--profile",
+        type=Path,
+        default=TRAINING_PROFILES / "granite_operator_profile.json",
     )
     parser.add_argument(
         "--manifest",

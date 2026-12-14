@@ -68,3 +68,24 @@ używa tej samej wersji protokołu i nazw poleceń SSH. Nowy launcher obsługuje
 je również na nowej instalacji. Zmiana repozytorium lub SHA między etapami
 zmieni tożsamość przypiętego jobu. Nowy provisioning wykrywa istniejącą
 konfigurację legacy i pozostawia jej środowisko oraz stan nienaruszone.
+
+## Porównania i profile Granite
+
+Bieżące polecenia uruchamiaj przez moduł
+`venom_module_academy.training.scripts.granite_operator`, np.
+`python -m venom_module_academy.training.scripts.granite_operator.comparison --help`.
+`venom-academy-granite-experiments evaluation-commands` wypisuje polecenia używające
+tego samego pakietu. Jeśli potrzebujesz audytu pochodzenia korpusu, uruchom
+`audit_data` z czystego, przypiętego checkoutu Academy.
+
+Domyślne przepisy Granite są dostarczane w `venom_module_academy/training/profiles`.
+Parametry `--profile`, `--config` lub odpowiednio `GRANITE_PROFILE` nadal przyjmują
+jawne ścieżki do istniejącej konfiguracji w zatwierdzonej lokalizacji operatora.
+Katalogi danych, źródłowy snapshot modelu i adapter wskazuj w miejscu, w którym
+już istnieją. Politykę kwalifikacji ofert Vast utrzymuje
+`config/granite_operator_host.json` w Venomie.
+
+`remote_comparison` kieruje to samo wywołanie SSH do przypiętego historycznego
+workera albo do nowego dispatchera `rpc-python`, który wybiera pakiet Academy.
+Przerwaną serię porównań z zapisaną sumą starszych źródeł wznów z checkoutu
+odpowiadającego zapisanej tożsamości. Nowy pakiet zapisuje sumy własnych źródeł.

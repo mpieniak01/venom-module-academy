@@ -10,3 +10,21 @@ dist/
 node_modules/
 playwright-report/
 test-results/
+
+# Keep local corpora, experiments, results, checkpoints and adapters outside Git.
+/data/training/
+/data/datasets/
+/data/experiments/
+/data/academy/
+/artifacts/training/
+/artifacts/datasets/
+/datasets/
+/training-data/
+/training-runs/
+/training-results/
+/checkpoints/
+/adapters/
+/wandb/
+/mlruns/
+/lightning_logs/
+/config/granite_operator/

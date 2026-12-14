@@ -10,9 +10,10 @@ from venom_module_academy.services.granite_operator.contract import (
     MODEL,
     REVISION,
     TrainingProfile,
+    load_profile,
     write_json,
 )
-from venom_module_academy.services.layout import CORE_ROOT
+from venom_module_academy.services.layout import TRAINING_PROFILES
 
 from .artifacts import inspect_artifacts, verify_result_bundle
 from .bundles import _source, sha256, validate_run_id, verify_bundle
@@ -23,7 +24,6 @@ from .paths import operator_path
 
 _INPUT_BUNDLE_FILENAME = "input.zip"
 
-REPO = CORE_ROOT
 METHODS = {"qlora": "nf4", "lora": "bf16"}
 TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj"]
 
@@ -107,10 +107,14 @@ def selected(path: Path) -> dict:
 def profiles(config: Path) -> dict[str, TrainingProfile]:
     result = {}
     for method, precision in METHODS.items():
-        raw = _read(config / f"granite_operator_{method}.json")
-        raw.pop("schema_version", None)
-        profile = TrainingProfile(**raw)
-        profile.validate()
+        path = config / f"granite_operator_{method}.json"
+        if config == TRAINING_PROFILES:
+            profile = load_profile(path)
+        else:
+            raw = _read(path)
+            raw.pop("schema_version", None)
+            profile = TrainingProfile(**raw)
+            profile.validate()
         if profile.quantization != precision:
             raise ValueError("experiment_method_precision_mismatch")
         result[method] = profile
@@ -180,7 +184,7 @@ def prepare_pair(
     selection: Path,
     run_prefix: str,
     *,
-    config: Path = REPO / "config",
+    config: Path = TRAINING_PROFILES,
     updates: int = 250,
     max_seconds: int = 7200,
 ) -> dict:
@@ -295,7 +299,9 @@ def evaluation_commands(
     expected_step: int = 250,
 ) -> dict:
     """Prepare commands after collection; never load models or alter result bytes."""
-    from scripts.granite_operator.comparison_support import load_frozen
+    from venom_module_academy.training.scripts.granite_operator.comparison_support import (
+        load_frozen,
+    )
 
     if (
         precision not in ("nf4", "bf16")
@@ -326,7 +332,7 @@ def evaluation_commands(
             [
                 "python",
                 "-m",
-                "scripts.granite_operator.comparison",
+                "venom_module_academy.training.scripts.granite_operator.comparison",
                 "--adapter-root",
                 str(result),
                 "--host-root",
@@ -369,7 +375,7 @@ def parser():
     for name in ("source", "manifest", "snapshot", "output", "selection"):
         pair.add_argument("--" + name, type=Path, required=True)
     pair.add_argument("--run-prefix", required=True)
-    pair.add_argument("--config", type=Path, default=REPO / "config")
+    pair.add_argument("--config", type=Path, default=TRAINING_PROFILES)
     pair.add_argument("--updates", type=int, default=250)
     pair.add_argument("--max-seconds", type=int, default=7200)
     evaluate = sub.add_parser("evaluation-commands")

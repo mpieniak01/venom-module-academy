@@ -459,7 +459,7 @@ def test_matched_profiles_reject_precision_and_control_drift(tmp_path):
     from venom_module_academy.services.granite_operator.contract import write_json
     from venom_module_academy.services.remote_training import experiments as ex
 
-    pair = ex.profiles(ex.REPO / "config")
+    pair = ex.profiles(ex.TRAINING_PROFILES)
     assert pair["qlora"].quantization == "nf4"
     assert pair["lora"].quantization == "bf16"
     assert pair["lora"].row_order == "family_epoch_v1"
@@ -595,8 +595,10 @@ def test_experiment_metadata_rejects_invalid_documents(tmp_path):
 def test_evaluation_commands_use_shared_precision_and_explicit_width(
     experiment_result, tmp_path, monkeypatch
 ):
-    from scripts.granite_operator import comparison_support
     from venom_module_academy.services.remote_training import experiments as ex
+    from venom_module_academy.training.scripts.granite_operator import (
+        comparison_support,
+    )
 
     _, root = experiment_result
     monkeypatch.setattr(

@@ -54,6 +54,7 @@ RPC_MODULES = {
     "venom_core.services.remote_training.remote": CONTROL_MODULE + ".remote",
     "venom_core.services.training_experiments.remote_text_host": "venom_module_academy.services.training_experiments.remote_text_host",
     "scripts.remote_training_host.check_sandbox": HOST_MODULE + ".check_sandbox",
+    "scripts.granite_operator.remote_inference": "venom_module_academy.training.scripts.granite_operator.remote_inference",
     "scripts.academy.gemma_vast_generate": "venom_module_academy.training.scripts.academy.gemma_vast_generate",
 }
 

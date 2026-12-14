@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from venom_module_academy.services.layout import CORE_ROOT
+from venom_module_academy.services.layout import CORE_ROOT, TRAINING_PROFILES
 
 MODEL = "ibm-granite/granite-4.2-3b"
 REVISION = "4e9c275e232f10211ec88644d106a1f6a1b60e06"
@@ -103,8 +103,8 @@ class TrainingProfile:
 
 
 def load_profile(path: Path) -> TrainingProfile:
-    """Read a profile only from project config or the operator-approved data root."""
-    roots = [CORE_ROOT / "config"]
+    """Read a packaged, project, or operator-approved profile."""
+    roots = [TRAINING_PROFILES, CORE_ROOT / "config"]
     approved_data = os.environ.get("GRANITE_DATA_ROOT")
     if approved_data:
         roots.append(Path(approved_data))
