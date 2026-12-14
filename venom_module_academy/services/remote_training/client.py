@@ -68,8 +68,31 @@ class RemoteClient:
                     raise
         raise AssertionError("unreachable")
 
+    def _require_local_input_without_continuation(
+        self, manifest: dict[str, Any]
+    ) -> None:
+        if not isinstance(self.transport, LocalTransport):
+            return
+        from venom_module_academy.services.gemma4_operator.training import (
+            CONTINUATION_DIRECTORY,
+            CONTINUATION_HASH,
+        )
+
+        identity = manifest.get("identity")
+        files = manifest.get("files")
+        declares_continuation = (
+            isinstance(identity, dict) and CONTINUATION_HASH in identity
+        )
+        has_checkpoint = isinstance(files, dict) and any(
+            isinstance(name, str) and name.startswith(f"{CONTINUATION_DIRECTORY}/")
+            for name in files
+        )
+        if declares_continuation or has_checkpoint:
+            raise ValueError("gemma_local_continuation_use_original_checkpoint")
+
     def prepare(self, manifest: dict[str, Any]) -> dict[str, Any]:
         validate_run_id(manifest.get("run_id"))
+        self._require_local_input_without_continuation(manifest)
         return self._request("prepare", {"manifest": manifest})
 
     def start(
@@ -161,6 +184,7 @@ class RemoteClient:
         )
         if manifest["kind"] != "input":
             raise ValueError("remote_input_bundle_required")
+        self._require_local_input_without_continuation(manifest)
         checksum = _sha(bundle)
         offset = 0
         result: dict[str, Any] = {}

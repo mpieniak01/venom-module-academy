@@ -338,6 +338,7 @@ def prepare_session(
     max_seconds: int,
     evaluation_cases: Path | None = None,
     continue_from: Path | None = None,
+    execution: str = "remote",
 ) -> Json:
     """Package validated inputs; remote GPU admission and smoke stay mandatory.
 
@@ -345,9 +346,13 @@ def prepare_session(
     native train/validation tensors and the observed variant binding, never the
     canonical holdout, capability answers, raw chats, credentials or weights.
     An optional separate evaluation archive contains the hidden frozen oracles and
-    their image fixtures. A continuation explicitly adds the source checkpoint
-    and its encoded data for verified restoration.
+    their image fixtures. Remote continuation includes the previous checkpoint
+    and its encoded data for verified restoration on the destination GPU.
     """
+    if execution not in {"local", "remote"}:
+        raise ValueError("gemma_preparation_execution_invalid")
+    if execution == "local" and continue_from is not None:
+        raise ValueError("gemma_local_continuation_use_original_checkpoint")
     _budget(run_id, max_updates, max_seconds)
     recipe.validate()
     parent = checked_directory(destination.parent)

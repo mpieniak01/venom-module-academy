@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from venom_module_academy.services.layout import CORE_ROOT
+from venom_module_academy.services.layout import CORE_ROOT, TRAINING_PROFILES
 
 ROOT = CORE_ROOT
 DATA_ROOT_ENV = "GEMMA_OPERATOR_DATA_ROOT"
@@ -20,7 +20,7 @@ def _roots(*, profile: bool = False) -> list[Path]:
             raise ValueError("gemma_operator_data_root_must_be_absolute")
         roots.append(extra)
     if profile:
-        roots.append(ROOT / "config")
+        roots.extend((ROOT / "config", TRAINING_PROFILES))
     return [root.resolve() for root in roots]
 
 
@@ -40,6 +40,8 @@ def checked_file(path: Path, *, profile: bool = False, output: bool = False) -> 
     if target.suffix != ".json":
         raise ValueError("gemma_json_path_required")
     if output:
+        if target.is_relative_to(TRAINING_PROFILES.resolve()):
+            raise ValueError("gemma_packaged_profile_read_only")
         if target.exists():
             raise FileExistsError("gemma_evidence_output_exists")
     elif not target.is_file():

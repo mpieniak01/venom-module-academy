@@ -9,12 +9,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from venom_module_academy.services.layout import CORE_ROOT
+from venom_module_academy.services.layout import TRAINING_PROFILES
 
 from .errors import EvidenceMismatch
 from .paths import checked_directory, checked_file
 
-DEFAULT_PROFILE = CORE_ROOT / "config/gemma4_operator_profile.json"
+DEFAULT_PROFILE = TRAINING_PROFILES / "gemma4_operator_profile.json"
 MAX_INPUT_BYTES = 32 * 1024 * 1024
 
 
@@ -194,6 +194,11 @@ def parser() -> argparse.ArgumentParser:
             ("continue-from", False),
         ),
     )
+    session.add_argument(
+        "--execution",
+        choices=("local", "remote"),
+        help="Select remote explicitly before packaging a continuation checkpoint",
+    )
     session.add_argument("--precision", choices=("nf4", "bf16"), required=True)
     session.add_argument("--run-id", required=True)
     session.add_argument("--max-updates", type=int, required=True)
@@ -210,6 +215,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _prepare_session(args, profile):
+    if args.continue_from is not None and args.execution is None:
+        raise ValueError("gemma_continuation_requires_explicit_remote_execution")
     from .preparation import prepare_session
     from .training import GemmaTrainingRecipe
 
@@ -225,6 +232,7 @@ def _prepare_session(args, profile):
         run_id=args.run_id,
         max_updates=args.max_updates,
         max_seconds=args.max_seconds,
+        execution=args.execution or "remote",
         evaluation_cases=(
             checked_file(args.evaluation_cases) if args.evaluation_cases else None
         ),

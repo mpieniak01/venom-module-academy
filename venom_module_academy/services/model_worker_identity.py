@@ -43,7 +43,7 @@ _RELOCATED_SOURCES: dict[str, tuple[str, str]] = {
         "e304b36496e7da7a7442934af7d668449bb4b5e595d5c6490f162eaf56d241f2",
     ),
     "venom_core/services/gemma4_operator/cli.py": (
-        "396b208c66eae920209acd10e4283f1121ecb4f883d9b74372625164f625fbb5",
+        "686abae2cc21a070316987ffbb1ab93e64b849c518ea7d1adad0493ee703b1ef",
         "64ed24cdce0c08158c3c0420a9679affb71813c6d51a2ec2f7bf18cb00f391e2",
     ),
     "venom_core/services/gemma4_operator/corpus.py": (
@@ -59,11 +59,11 @@ _RELOCATED_SOURCES: dict[str, tuple[str, str]] = {
         "b069ffb76b64239a6aee0e085fb59bf52f26ea06d6bc6bb14129d18f7abe8549",
     ),
     "venom_core/services/gemma4_operator/paths.py": (
-        "edcbe3585d79fba4e9fac8f55a1a0a7e462837c69f0b189c8a5d4e602bf5c67e",
+        "54c80c2d3a3877fea831cc210a887a4c03842c70e3610d0fc089f6b95f0fcf0a",
         "1423c9cb43f6e29ff748343c677252d17e5a4de53e77cce41a12c1e335152672",
     ),
     "venom_core/services/gemma4_operator/preparation.py": (
-        "01c757e41292738043c03e122ff9aa3a481ce48d7bdb556ccc79d4c16f75bf6b",
+        "6b30fa16fe5c4e15b422e90505942d5e566ec7676a09b816883e3ece09e348ef",
         "ba2031645fc129aeae70e7ce761f598170c341f0b38da77040fc2edd2bb709ca",
     ),
     "venom_core/services/gemma4_operator/protocol.py": (
@@ -87,11 +87,11 @@ _RELOCATED_SOURCES: dict[str, tuple[str, str]] = {
         "4c9314f22da1f4173e7be744f012d8f6d035e361a513e90e0c1fdbe4bdf4e4fd",
     ),
     "venom_core/services/granite_operator/cli.py": (
-        "580b5eb217315090fd698bd31819b8553af4bdeee1166cc26b002843dc8d9d98",
+        "da36e04f7af00686a4c8f64803cbf8ffe91847742f32ac4c299371c0f513065e",
         "50b5d1b0382ff6386519e4f19441719d0a41d2e331e9fa8940895d78a8877ac2",
     ),
     "venom_core/services/granite_operator/contract.py": (
-        "74bef4383724a2581c0a5d4717ad87426dc39f79c640599b4db0d9fdbc1a938c",
+        "cbd5a97d283bd09d90f59ce0704dd85b816d37cce301a599da50e9c4a494fb73",
         "becda5aa176d97941050d370a23c970177367cac894f5e2cf472b3a10b8f76b1",
     ),
     "venom_core/services/granite_operator/engine.py": (

@@ -507,6 +507,51 @@ def test_local_transport_upload_keeps_legacy_message_size(tmp_path):
     assert [action for action, _ in host.actions] == ["upload"]
 
 
+@pytest.mark.parametrize("continuation_in_identity", [True, False])
+def test_local_client_refuses_remote_continuation_archive(
+    tmp_path, continuation_in_identity
+):
+    origin = tmp_path / "source"
+    origin.mkdir()
+    portable = identity()
+    name = (
+        "data.jsonl"
+        if continuation_in_identity
+        else "continuation/checkpoint/adapter_model.safetensors"
+    )
+    if continuation_in_identity:
+        portable["continuation_receipt_sha256"] = "c" * 64
+    content = origin / name
+    content.parent.mkdir(parents=True, exist_ok=True)
+    content.write_bytes(b"synthetic evidence")
+    bundle = tmp_path / "remote-continuation.zip"
+    manifest = create_bundle(
+        origin, [name], bundle, run_id="run_1", identity=portable, kind="input"
+    )
+
+    def no_local_rpc(*_args):
+        pytest.fail("A remote continuation archive must never reach local staging")
+
+    local = RemoteClient(
+        LocalTransport(
+            LocalConfig(tmp_path, Path(sys.executable)), executor=no_local_rpc
+        )
+    )
+    with pytest.raises(
+        ValueError, match="gemma_local_continuation_use_original_checkpoint"
+    ):
+        local.prepare(manifest)
+    with pytest.raises(
+        ValueError, match="gemma_local_continuation_use_original_checkpoint"
+    ):
+        local.upload("run_1", bundle)
+
+    remote = FakeHost()
+    RemoteClient(remote).prepare(manifest)
+    RemoteClient(remote).upload("run_1", bundle)
+    assert bytes(remote.received) == bundle.read_bytes()
+
+
 def test_collect_detects_corrupt_bytes_before_publication(tmp_path):
     bundle, _ = archive(tmp_path, kind="result")
 
