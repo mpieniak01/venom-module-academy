@@ -11,7 +11,11 @@
     "data_policy": {
       "storage_mode": "core_prefixed",
       "mutation_guard": "core_environment_policy",
-      "state_files": []
+      "state_files": [
+        "data/training/jobs.jsonl",
+        "data/training/experiments/runs.sqlite3",
+        "data/training/experiments/remote-text/supervisor.json"
+      ]
     }
   },
   "frontend": {

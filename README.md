@@ -26,13 +26,17 @@ Academy i Venom na jednym komputerze odczytują te same lokalne pliki. Udostępn
 - Dane użytkowników i wyniki konwersji zachowują `ACADEMY_USER_DATA_DIR` i `ACADEMY_CONVERSION_OUTPUT_DIR`. Samouczenie korzysta z `${STORAGE_PREFIX}/data/academy/self_learning`.
 - Modele korzystają z `ACADEMY_MODELS_DIR`. Wspólny rejestr adapterów wskazuje `OMNI_NATIVE_TEXT_CATALOG_ROOT`. Nowe wpisy wskazują oryginalne checkpointy względem `OMNI_NATIVE_TEXT_ARTIFACT_ROOT`. Przy braku tej wartości punktem odniesienia jest katalog rejestru. Aktywny adapter Venoma używa `data/training/active_adapter.json`.
 - Stan dostawców i rezerwacji pozostaje pod `${VENOM_RUNTIME_STATE_ROOT}/vast` i `${VENOM_RUNTIME_STATE_ROOT}/openrouter/academy-review-reservations`. Zachowaj też skonfigurowane katalogi audytu sędziów oraz ścieżki lokalnych pracowników i rejestrów wyników.
-- Manifest ma pustą listę `state_files`, ponieważ Academy korzysta z istniejących ścieżek i nie tworzy stanu w odrębnym katalogu zarządzanym przez rejestr modułów.
+- Manifest deklaruje pliki historii, rejestru prób i nadzorcy w domyślnych lokalizacjach. Podgląd migracji uwzględnia efektywne ustawienia oraz katalogi z dynamicznymi nazwami kampanii i prób.
 
 Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej konfiguracji przekaż ustawienia efektywne przez powtarzane `--setting NAZWA=wartość`, w tym `ENVIRONMENT_ROLE`. Jeśli Venom ma skonfigurowany wspólny katalog natywnych adapterów, przekaż również `OMNI_NATIVE_TEXT_CATALOG_ROOT` i skonfigurowane `OMNI_NATIVE_TEXT_ARTIFACT_ROOT`. Podgląd uwzględni podkatalog `adapters`, zasób checkpointów i dotychczasowy plik wyboru adaptera. Po wstrzymaniu zapisu dodaj `--checksums`, aby porównać liczbę plików i ich SHA-256 bezpośrednio w dotychczasowych katalogach. Podgląd otwiera pliki w trybie odczytu.
 
 ```bash
 .venv/bin/python -m venom_module_academy.migration --repo-root "$PWD"
 ```
+
+## Polecenia operatora
+
+Pakiet instaluje polecenia `venom-academy-remote-training`, `venom-academy-granite-experiments`, `venom-academy-functiongemma`, `venom-academy-gemma4-operator`. Uruchamiaj je ze środowiska Pythona, w którym zainstalowano moduł, i z katalogu Venoma używanego przez operatora. Opcja `--help` pokazuje składnię i wymagane ustawienia.
 
 ## Kontrolery uruchamiane poza API
 

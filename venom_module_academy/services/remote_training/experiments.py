@@ -128,7 +128,8 @@ def operator_commands(run_id: str, bundle: Path, output: Path, updates: int) -> 
     """Separate explicit actions on an existing SSH alias, never a chained run."""
     prefix = [
         "python",
-        "scripts/remote_training.py",
+        "-m",
+        "venom_module_academy.services.remote_training.cli",
         "--host",
         "gpu-training",
         "--remote-python",
@@ -160,7 +161,8 @@ def operator_commands(run_id: str, bundle: Path, output: Path, updates: int) -> 
         ],
         "inspect": [
             "python",
-            "scripts/remote_training.py",
+            "-m",
+            "venom_module_academy.services.remote_training.cli",
             "inspect-result",
             "--bundle",
             str(output / "result.zip"),

@@ -10,6 +10,12 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = ["fastapi>=0.136,<1", "pydantic>=2,<3"]
 
+[project.scripts]
+venom-academy-remote-training = "venom_module_academy.services.remote_training.cli:main"
+venom-academy-granite-experiments = "venom_module_academy.services.remote_training.experiments:main"
+venom-academy-functiongemma = "venom_module_academy.services.functiongemma.cli:main"
+venom-academy-gemma4-operator = "venom_module_academy.services.gemma4_operator.cli:main"
+
 [tool.setuptools.packages.find]
 include = ["venom_module_academy*"]
 namespaces = false
