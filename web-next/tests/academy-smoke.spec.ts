@@ -857,14 +857,7 @@ test.describe("Academy smoke", () => {
     await expect(page.getByText("Aktywny").first()).toBeVisible();
 
     await page.goto("/chat");
-    await page.getByTestId("llm-model-select").click();
-    await clickSelectOptionByTestId(page, "llm-model-option-gemma3:latest");
-    await page.getByTestId("chat-adapter-select").click();
-    await page
-      .getByTestId("chat-adapter-option-training_20260211_120000")
-      .evaluate((element) => {
-        (element as HTMLButtonElement).click();
-      });
+    await expect(page.getByTestId("llm-model-select")).toContainText("gemma3:latest");
     await expect(page.getByTestId("chat-adapter-select")).toContainText(
       "training_20260211_120000",
     );
