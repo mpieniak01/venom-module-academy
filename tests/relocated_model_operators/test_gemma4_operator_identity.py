@@ -1,7 +1,5 @@
 """The training target cannot silently follow a moving Ollama alias."""
 
-from pathlib import Path
-
 import pytest
 
 from venom_module_academy.services.gemma4_operator.identity import (
@@ -10,8 +8,9 @@ from venom_module_academy.services.gemma4_operator.identity import (
 )
 from venom_module_academy.services.gemma4_operator.material import digest
 from venom_module_academy.services.gemma4_operator.profile import GemmaProfile
+from venom_module_academy.services.layout import TRAINING_PROFILES
 
-PROFILE = Path("config/gemma4_operator_profile.json")
+PROFILE = TRAINING_PROFILES / "gemma4_operator_profile.json"
 
 
 def observed():
@@ -85,7 +84,7 @@ def test_text_only_backend_cannot_claim_multimodal_binding():
 def test_e4b_has_its_own_bound_architecture_and_training_loader():
     from venom_module_academy.services.gemma4_operator.profile import E4B_LOADER
 
-    profile = GemmaProfile.load(Path("config/gemma4_operator_e4b_profile.json"))
+    profile = GemmaProfile.load(TRAINING_PROFILES / "gemma4_operator_e4b_profile.json")
     data = observed()
     data["model_info"].update(
         {
@@ -100,7 +99,7 @@ def test_e4b_has_its_own_bound_architecture_and_training_loader():
 
 
 def test_e4b_profile_rejects_12b_observations():
-    profile = GemmaProfile.load(Path("config/gemma4_operator_e4b_profile.json"))
+    profile = GemmaProfile.load(TRAINING_PROFILES / "gemma4_operator_e4b_profile.json")
     model = {"name": "gemma4:e4b", "digest": "b" * 64}
     data = observed()
     with pytest.raises(ValueError, match="architecture_mismatch"):

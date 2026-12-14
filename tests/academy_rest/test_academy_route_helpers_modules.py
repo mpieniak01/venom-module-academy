@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from venom_core.api.routes import (
+from venom_module_academy.api.routes import (
     academy_conversion,
     academy_route_handlers,
     academy_storage,

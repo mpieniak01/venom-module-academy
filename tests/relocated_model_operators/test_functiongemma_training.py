@@ -8,6 +8,7 @@ import pytest
 
 from venom_module_academy.services.functiongemma import worker
 from venom_module_academy.services.functiongemma.profile import Recipe
+from venom_module_academy.services.layout import TRAINING_LOCKS
 
 
 def test_budget_and_validation():
@@ -589,11 +590,9 @@ def test_new_stack_rejects_old_worker_environment(monkeypatch, package, version)
         worker.environment()
 
 
-def test_functiongemma_versions_match_canonical_model_policy():
-    """Keep worker version checks aligned with the shared dependency policy."""
-    policy = json.loads(Path("config/dependency-profiles.json").read_text())
-    requirements = (
-        policy["groups"]["model-runtime"] + policy["groups"]["granite-training"]
-    )
+def test_functiongemma_versions_match_packaged_training_lock():
+    """Keep worker version checks aligned with the packaged training lock."""
+    lock_path = TRAINING_LOCKS / Path(worker.LOCK).with_suffix(".json").name
+    artifacts = json.loads(lock_path.read_text(encoding="utf-8"))["artifacts"]
     for name, version in worker.VERSIONS.items():
-        assert name + "==" + version in requirements
+        assert artifacts[name]["version"] == version

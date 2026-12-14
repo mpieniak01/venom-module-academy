@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CORE_COMMIT: 313d932f29f4d898458da2bc22b0b085b64a366c
+  CORE_COMMIT: 9a3dd57b1783bc76b649c863ad0611fe4defad9c
 
 jobs:
   backend:
@@ -27,7 +27,7 @@ jobs:
       - name: Install host CPU test dependencies and build Academy
         run: |
           python -m pip install build setuptools
-          python -m pip install --require-hashes -r host/requirements-granite-operator-tests.txt
+          python -m pip install --require-hashes -r host/requirements-model-runtime-tests.txt
           python -m pip install -r venom_module_academy/training/locks/requirements-gemma4-operator-control.txt
           python -m build --wheel --outdir "$RUNNER_TEMP/academy-dist"
           python -m pip install "$RUNNER_TEMP/academy-dist/"*.whl

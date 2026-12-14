@@ -16,6 +16,7 @@ from venom_module_academy.services.granite_operator.contract import (
     file_digest,
     write_json,
 )
+from venom_module_academy.services.layout import TRAINING_LOCKS, TRAINING_PROFILES
 
 
 @pytest.fixture(params=["12b", "e4b"])
@@ -25,7 +26,7 @@ def profile(request) -> GemmaProfile:
         if request.param == "12b"
         else "gemma4_operator_e4b_profile.json"
     )
-    return GemmaProfile.load(Path("config") / name)
+    return GemmaProfile.load(TRAINING_PROFILES / name)
 
 
 @pytest.mark.parametrize("precision", ["bf16", "nf4"])
@@ -500,7 +501,7 @@ def test_cross_variant_checkpoint_is_rejected(prepared):
 
 def test_recipe_cannot_accept_other_variants_profile(profile):
     other = GemmaProfile.load(
-        Path("config")
+        TRAINING_PROFILES
         / (
             "gemma4_operator_e4b_profile.json"
             if profile.model == training.MODEL
@@ -982,14 +983,12 @@ def test_new_training_stack_rejects_previous_dependency_versions(
     assert result["errors"] == ["package_version_mismatch:" + package]
 
 
-def test_training_versions_match_canonical_model_policy():
-    """Keep exact worker admission in sync with the selected profile's inputs."""
-    policy = json.loads(Path("config/dependency-profiles.json").read_text())
-    requirements = (
-        policy["groups"]["model-runtime"] + policy["groups"]["granite-training"]
-    )
+def test_training_versions_match_packaged_training_lock():
+    """Keep exact worker admission in sync with the packaged training lock."""
+    lock_path = TRAINING_LOCKS / Path(training.LOCK).with_suffix(".json").name
+    artifacts = json.loads(lock_path.read_text(encoding="utf-8"))["artifacts"]
     for name, version in training.VERSIONS.items():
-        assert name + "==" + version in requirements
+        assert artifacts[name]["version"] == version
 
 
 def test_continue_from_sealed_checkpoint_uses_old_probe_and_new_fingerprint(

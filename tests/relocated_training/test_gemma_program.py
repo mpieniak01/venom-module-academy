@@ -5,8 +5,8 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import pytest
-from venom_core.services.gemma4_operator.profile import MODEL
 
+from venom_module_academy.services.gemma4_operator.profile import MODEL
 from venom_module_academy.training.scripts.academy import gemma_program as program
 
 

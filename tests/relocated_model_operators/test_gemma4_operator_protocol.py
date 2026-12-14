@@ -3,7 +3,6 @@
 import hashlib
 import json
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -26,6 +25,7 @@ from venom_module_academy.services.gemma4_operator.protocol import (
     render_messages,
     validate_tools,
 )
+from venom_module_academy.services.layout import TRAINING_PROFILES
 
 
 @pytest.fixture(autouse=True)
@@ -94,7 +94,7 @@ def string(value):
 
 
 def test_checked_in_profile_is_pinned_and_immutable():
-    p = GemmaProfile.load(Path("config/gemma4_operator_profile.json"))
+    p = GemmaProfile.load(TRAINING_PROFILES / "gemma4_operator_profile.json")
     assert p.model == MODEL
     assert p.revision == "43c9d014b231474fa7212dbb48a762566c2b255d"
     assert set(p.files) == SNAPSHOT_FILES
@@ -533,8 +533,8 @@ def test_native_maf_tool_name_keeps_hyphen_without_relaxing_argument_keys():
 
 
 def test_two_native_variants_have_separate_pinned_architectures():
-    large = GemmaProfile.load(Path("config/gemma4_operator_profile.json"))
-    small = GemmaProfile.load(Path("config/gemma4_operator_e4b_profile.json"))
+    large = GemmaProfile.load(TRAINING_PROFILES / "gemma4_operator_profile.json")
+    small = GemmaProfile.load(TRAINING_PROFILES / "gemma4_operator_e4b_profile.json")
     assert large.model == MODEL
     assert large.loader == LOADER
     assert small.model == E4B_MODEL

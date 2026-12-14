@@ -15,6 +15,7 @@ import pytest
 from venom_module_academy.services.gemma4_operator.retention import (
     prepare_retention_cases,
 )
+from venom_module_academy.services.layout import worker_pythonpath
 from venom_module_academy.training.scripts.granite_operator.comparison_support import (
     load_frozen,
     oracle,
@@ -308,6 +309,7 @@ print(json.dumps({"case_count": manifest["case_count"], "utf8_mode": sys.flags.u
 """
     environment = {
         **os.environ,
+        "PYTHONPATH": worker_pythonpath(),
         "LC_ALL": "C",
         "LANG": "C",
         "PYTHONUTF8": "0",

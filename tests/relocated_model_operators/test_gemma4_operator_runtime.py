@@ -1,7 +1,6 @@
 """Runtime identity evidence is consistent without claiming live qualification."""
 
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -11,10 +10,11 @@ from venom_module_academy.services.gemma4_operator.runtime import (
     readiness_report,
     registry_metadata,
 )
+from venom_module_academy.services.layout import TRAINING_PROFILES
 
 
 def profile():
-    return GemmaProfile.load(Path("config/gemma4_operator_profile.json"))
+    return GemmaProfile.load(TRAINING_PROFILES / "gemma4_operator_profile.json")
 
 
 def requested():
