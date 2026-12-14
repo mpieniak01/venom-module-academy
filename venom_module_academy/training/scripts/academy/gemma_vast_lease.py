@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
 
 from venom_core.infrastructure.providers.vast.client import ssh_fingerprint
 from venom_core.services.vast_environments.ssh import ssh_args
-from venom_module_academy.services.layout import CORE_ROOT
+from venom_module_academy.services.layout import CORE_ROOT, MODULE_ROOT
 from venom_module_academy.services.training_experiments.remote_text_vast import (
     _host_values,
 )
@@ -30,31 +31,57 @@ _CODE = (
 )
 
 
-def _git(*args: str) -> bytes:
+def _git(root: Path, *args: str) -> bytes:
     try:
         return subprocess.run(
-            ["git", *args], cwd=CORE_ROOT, capture_output=True, check=True, timeout=10
+            ["git", *args], cwd=root, capture_output=True, check=True, timeout=10
         ).stdout
-    except subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         raise ValueError("controller_worker_not_pinned") from None
+
+
+def _checkout(commit: str) -> tuple[Path, bool]:
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("controller_commit_mismatch")
+    academy_root = Path(os.environ.get("VENOM_ACADEMY_WORKER_REPO", str(MODULE_ROOT)))
+    for root, academy in ((academy_root.resolve(), True), (CORE_ROOT, False)):
+        try:
+            top = _git(root, "rev-parse", "--show-toplevel").strip().decode()
+            if top != str(root):
+                continue
+            actual = _git(root, "rev-parse", "--verify", f"{commit}^{{commit}}")
+        except ValueError:
+            continue
+        if actual.strip().decode() == commit:
+            return root, academy
+    raise ValueError("controller_commit_mismatch")
+
+
+def _academy_path(path: str) -> str:
+    if path.startswith("scripts/"):
+        return "venom_module_academy/training/" + path
+    return path.replace("venom_core/", "venom_module_academy/", 1)
+
+
+def _source_checksum(root: Path, academy: bool, commit: str, path: str) -> str:
+    if path not in _CODE:
+        raise ValueError("controller_commit_mismatch")
+    source = _academy_path(path) if academy else path
+    return hashlib.sha256(
+        _git(root, "cat-file", "blob", f"{commit}:{source}")
+    ).hexdigest()
 
 
 def pinned_source_checksum(commit: str, path: str) -> str:
     """Observe the reviewed remote source at the pinned release."""
-    if not re.fullmatch(r"[a-f0-9]{40}", commit) or path not in _CODE:
-        raise ValueError("controller_commit_mismatch")
-    return hashlib.sha256(_git("cat-file", "blob", f"{commit}:{path}")).hexdigest()
+    root, academy = _checkout(commit)
+    return _source_checksum(root, academy, commit, path)
 
 
 def _check_code(commit: str) -> None:
-    if (
-        not re.fullmatch(r"[a-f0-9]{40}", commit)
-        or _git("rev-parse", "--verify", f"{commit}^{{commit}}").strip().decode()
-        != commit
-    ):
-        raise ValueError("controller_commit_mismatch")
+    root, academy = _checkout(commit)
     for path in _CODE:
-        pinned_source_checksum(commit, path)
+        _source_checksum(root, academy, commit, path)
 
 
 def _known_hosts_digest(path: Path) -> str:

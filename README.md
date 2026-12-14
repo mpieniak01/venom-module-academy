@@ -38,6 +38,8 @@ Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej 
 
 Pakiet instaluje polecenia `venom-academy-remote-training`, `venom-academy-granite-experiments`, `venom-academy-functiongemma`, `venom-academy-gemma4-operator`. Uruchamiaj je ze środowiska Pythona, w którym zainstalowano moduł, i z katalogu Venoma używanego przez operatora. Opcja `--help` pokazuje składnię i wymagane ustawienia.
 
+Przy szkoleniu na wspólnym komputerze `venom-academy-remote-training --execution local --local-root ŚCIEŻKA` zapisuje lokalny manifest wyniku w JSON przez `collect --output wynik.json`. Do `inspect-result` i `import-result` przekaż ten manifest jako `--bundle` oraz istniejący pakiet wejściowy jako `--input-bundle`. Użyj tego samego katalogu hosta. Po weryfikacji GPU `import-result --verify-local --academy-models ŚCIEŻKA` publikuje w katalogu Venoma odwołanie do adaptera w oryginalnej próbie szkoleniowej. Zachowaj katalog tej próby podczas używania wpisu. Transfer wyników między hostami SSH korzysta z pakietów ZIP i katalogu kwarantanny.
+
 ## Kontrolery uruchamiane poza API
 
 W trakcie przełączenia Venoma zmień lokalne jednostki dopiero po zainstalowaniu i sprawdzeniu tego samego wydania modułu. Zachowaj katalog roboczy Venoma, ścieżki stanu, argumenty uruchomienia i środowisko.
@@ -49,3 +51,5 @@ W trakcie przełączenia Venoma zmień lokalne jednostki dopiero po zainstalowan
 | `venom-remote-text-final.service` | `venom_module_academy.services.training_experiments.remote_text_qualification` |
 
 Pracownicy SSH przywiązani do wcześniejszego wydania zachowują poprzednie protokoły i ścieżki wejściowe. Zmiany przypiętych zależności wykonaj po kwalifikacji wznowienia na statusie lustrzanej kampanii.
+
+[Przygotowanie świeżego hosta SSH i wznowienie szkoleń](docs/remote-training-host.md).

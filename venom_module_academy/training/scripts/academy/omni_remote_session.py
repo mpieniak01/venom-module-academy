@@ -22,6 +22,8 @@ from venom_module_academy.training.scripts.academy.omni_pl_chat_recipe import (
     validate_recipe,
 )
 
+ACADEMY_PACKAGE = Path("venom_module_academy")
+ACADEMY_WORKER = ACADEMY_PACKAGE / "training/worker_payload"
 FILES = ("train.jsonl", "dev.jsonl", "recipe.json", "smoke-recipe.json")
 FULL_STAGES = frozenset({"full-preflight", "train", "evaluate-full"})
 FORBIDDEN_SOURCE_PARTS = {"holdout", "set-b", "set_b", "benchmark", "pl-assistant-v1"}
@@ -44,6 +46,13 @@ def _write(path: Path, value: dict) -> None:
         json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
     )
+
+
+def _worker_source(code_root: Path, path: str) -> Path:
+    """Use the packaged layout for Academy releases and the old layout for Venom."""
+    if (code_root / ACADEMY_PACKAGE).is_dir():
+        code_root = code_root / ACADEMY_WORKER
+    return code_root / path
 
 
 def _commit(code_root: Path) -> str:
@@ -114,7 +123,7 @@ def _prepare_bundle(
         raise ValueError("expected train and dev splits")
     recipe = validate_recipe(profile["recipe"])
     recipe["train_sha256"] = train_hash
-    pin = _json(code_root / "scripts/llm/omni_native_snapshot.json")
+    pin = _json(_worker_source(code_root, "scripts/llm/omni_native_snapshot.json"))
     if profile["model"] != pin["repo"]:
         raise ValueError("profile model differs from pinned Omni")
     smoke = {
@@ -193,7 +202,7 @@ def verify(bundle: Path, code_root: Path | None = None) -> dict:
     ):
         raise ValueError("session record counts differ")
     if code_root is not None:
-        pin = _json(code_root / "scripts/llm/omni_native_snapshot.json")
+        pin = _json(_worker_source(code_root, "scripts/llm/omni_native_snapshot.json"))
         if (
             manifest["source_commit"] != _commit(code_root)
             or manifest["model"] != pin["repo"]
@@ -221,8 +230,10 @@ def run_stage(
     _clean_checkout(code_root)
     if not snapshot.is_dir() or not (venv / "bin/python").is_file():
         raise ValueError("snapshot or training interpreter is unavailable")
+    script = _worker_source(code_root, "scripts/academy/omni_pl_chat_p1.sh")
+    if not script.is_file():
+        raise ValueError("reviewed Omni worker is unavailable")
     _bind_output(output, manifest, stage)
-    script = code_root / "scripts/academy/omni_pl_chat_p1.sh"
     common = ["bash", str(script), str(snapshot), str(bundle / "train.jsonl")]
     smoke = output / "smoke"
     if stage in FULL_STAGES:

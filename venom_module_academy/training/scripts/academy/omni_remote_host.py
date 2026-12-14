@@ -17,7 +17,10 @@ MANAGED_PYTHON = (
     WORKSPACE / "data/uv-python/cpython-3.14.8-linux-x86_64-gnu/bin/python3.14"
 )
 VENV = WORKSPACE / "omni-venv"
-LOCK = WORKSPACE / "venom/requirements/locks/granite-operator-training-linux-py314.txt"
+LOCK = (
+    Path(__file__).resolve().parents[2]
+    / "locks/granite-operator-training-linux-py314.txt"
+)
 UV_PIN = Path(__file__).with_name("omni_remote_uv.json")
 
 
