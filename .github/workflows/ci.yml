@@ -70,12 +70,35 @@ jobs:
       - name: Exercise the Academy route in the Venom Web host
         working-directory: host/web-next
         env:
-          ACADEMY_E2E_START_WEB: "1"
           BASE_URL: http://127.0.0.1:3300
           NEXT_PUBLIC_FEATURE_ACADEMY: "1"
           NEXT_PLAYWRIGHT_DISABLE_SSR_API: "1"
           NEXT_TELEMETRY_DISABLED: "1"
-        run: node_modules/.bin/playwright test --config optional-modules/venom-module-academy/playwright.config.ts --workers=2
+        run: |
+          web_log="$RUNNER_TEMP/academy-web.log"
+          node scripts/serve-with-proxy.mjs dev --hostname 127.0.0.1 --port 3300 >"$web_log" 2>&1 &
+          web_pid=$!
+          cleanup() {
+            status=$?
+            kill "$web_pid" 2>/dev/null || true
+            wait "$web_pid" 2>/dev/null || true
+            if ((status != 0)); then
+              cat "$web_log"
+            fi
+          }
+          trap cleanup EXIT
+
+          # Compile Academy with one request before concurrent Chromium workers visit it.
+          deadline=$((SECONDS + 180))
+          until curl --silent --fail --max-time 60 --output /dev/null "$BASE_URL/academy"; do
+            if ! kill -0 "$web_pid" 2>/dev/null || ((SECONDS >= deadline)); then
+              echo "::error::Academy route did not become ready"
+              exit 1
+            fi
+            sleep 2
+          done
+
+          node_modules/.bin/playwright test --config optional-modules/venom-module-academy/playwright.config.ts --workers=2
       - name: Upload browser test results
         if: failure()
         uses: actions/upload-artifact@v6
