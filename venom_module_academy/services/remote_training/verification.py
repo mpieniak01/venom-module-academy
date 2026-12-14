@@ -21,7 +21,12 @@ from venom_module_academy.services.granite_operator.contract import (
 )
 from venom_module_academy.services.layout import CORE_ROOT, worker_pythonpath
 
-from .artifacts import DATA_MANIFEST, DATA_MANIFEST_MAX_BYTES, METADATA_MAX_BYTES
+from .artifacts import (
+    DATA_MANIFEST,
+    DATA_MANIFEST_MAX_BYTES,
+    METADATA_MAX_BYTES,
+    result_file,
+)
 from .bundles import validate_identity
 from .host import (
     code_identity,
@@ -39,7 +44,7 @@ _RECEIPT_FILENAME = "receipt.json"
 
 def _metadata(root: Path, name: str) -> dict[str, Any]:
     """Apply the result metadata limits while reloading an artifact locally."""
-    path = root / name
+    path = result_file(root, name)
     limit = DATA_MANIFEST_MAX_BYTES if name == DATA_MANIFEST else METADATA_MAX_BYTES
     if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
         raise ValueError("remote_training_local_metadata_invalid:" + name)
@@ -140,7 +145,7 @@ def _validate_gemma_local(
     }
     if any(identity.get(key) != value for key, value in expected.items()):
         raise ValueError("remote_training_local_portable_identity_mismatch")
-    weights = adapter_root / _ADAPTER_WEIGHTS_FILENAME
+    weights = result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME)
     if weights.is_symlink() or not weights.is_file() or weights.stat().st_size == 0:
         raise ValueError("remote_training_local_weights_missing")
     config = _metadata(adapter_root, "adapter_config.json")
@@ -206,7 +211,7 @@ def validate_local(adapter_root: Path, host: dict) -> tuple[dict, TrainingProfil
     }
     if any(identity[key] != value for key, value in expected.items()):
         raise ValueError("remote_training_local_portable_identity_mismatch")
-    weights = adapter_root / _ADAPTER_WEIGHTS_FILENAME
+    weights = result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME)
     if weights.is_symlink() or not weights.is_file() or weights.stat().st_size == 0:
         raise ValueError("remote_training_local_weights_missing")
     config = _metadata(adapter_root, "adapter_config.json")
@@ -272,7 +277,7 @@ def verify_local(adapter_root: Path, host_root: Path) -> dict:
     require_offline()
     if _worker_runtime(host).get("ok") is not True:
         raise ValueError("remote_training_local_environment_unqualified")
-    weights_hash = file_digest(adapter_root / _ADAPTER_WEIGHTS_FILENAME)
+    weights_hash = file_digest(result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME))
     nonce = uuid.uuid4().hex
     directory = host_root / "local-verification" / nonce
     directory.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -348,7 +353,7 @@ def verify_local(adapter_root: Path, host_root: Path) -> dict:
                 receipt = _metadata(directory, _RECEIPT_FILENAME)
                 _receipt_matches(receipt, identity, weights_hash, nonce)
                 if (
-                    file_digest(adapter_root / _ADAPTER_WEIGHTS_FILENAME)
+                    file_digest(result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME))
                     != weights_hash
                 ):
                     raise ValueError("remote_training_local_weights_changed")
@@ -378,13 +383,14 @@ def worker(request_path: Path) -> None:
         raise ValueError("remote_training_local_qualified_interpreter_mismatch")
     if digest(identity) != request["identity_sha256"]:
         raise ValueError("remote_training_local_identity_changed")
-    weights_hash = file_digest(adapter_root / _ADAPTER_WEIGHTS_FILENAME)
+    weights_hash = file_digest(result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME))
     if weights_hash != request["adapter_sha256"]:
         raise ValueError("remote_training_local_weights_changed")
     runtime = _runtime(Path(host["code_root"]))
     if runtime.get("ok") is not True:
         raise ValueError("remote_training_local_environment_unqualified")
-    session = session_type(profile, Path(host["snapshot"]), adapter_root)
+    weights_dir = result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME).parent
+    session = session_type(profile, Path(host["snapshot"]), weights_dir)
     encoded = _probe_row(adapter_root, profile, session.tokenizer)
     enabled = session.probe(encoded)
     disabled = session.probe(encoded, disable=True)
@@ -394,7 +400,10 @@ def worker(request_path: Path) -> None:
     difference = float((enabled - disabled).abs().max())
     if difference <= 1e-7:
         raise RuntimeError("remote_training_local_adapter_no_effect")
-    if file_digest(adapter_root / _ADAPTER_WEIGHTS_FILENAME) != weights_hash:
+    if (
+        file_digest(result_file(adapter_root, _ADAPTER_WEIGHTS_FILENAME))
+        != weights_hash
+    ):
         raise ValueError("remote_training_local_weights_changed")
     result = {
         "status": "PASS",

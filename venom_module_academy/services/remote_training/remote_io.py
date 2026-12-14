@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .artifacts import create_result_bundle
+from .artifacts import create_result_bundle, inspect_artifacts
 from .bundles import MAX_BYTES, canonical, extract_bundle, sha256, verify_bundle
 from .client import validate_run_id
 from .lifecycle import TERMINAL, JobStore, atomic_json, file_lock, log_base
@@ -223,21 +223,9 @@ def collect_chunk(store: JobStore, payload: dict[str, Any]) -> dict[str, Any]:
     ):
         raise ValueError("remote_training_collect_range_invalid")
     with file_lock(directory / ".collect.lock"):
-        selected_attempt = payload.get("attempt")
-        if "attempt" in payload and (
-            type(selected_attempt) is not int or selected_attempt < 1
-        ):
+        if "attempt" in payload and payload["attempt"] is None:
             raise ValueError("remote_training_attempt_selector_invalid")
-        state = (
-            store.status(run_id)
-            if selected_attempt is None
-            else store.attempt_status(run_id, selected_attempt)
-        )
-        if state["status"] not in TERMINAL:
-            raise ValueError("remote_training_collect_requires_terminal")
-        proof = {
-            key: state[key] for key in ("run_id", "attempt", "status", "exit_code")
-        }
+        state, proof = _terminal_state(store, run_id, payload.get("attempt"))
         proof_hash = hashlib.sha256(canonical(proof)).hexdigest()
         collections = directory / "collections"
         _plain(collections)
@@ -270,21 +258,72 @@ def collect_chunk(store: JobStore, payload: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def _create_collection(store, directory, state, archive, checkpoint, proof):
+def _terminal_state(store: JobStore, run_id: str, attempt: int | None):
+    if attempt is not None and (type(attempt) is not int or attempt < 1):
+        raise ValueError("remote_training_attempt_selector_invalid")
+    state = (
+        store.status(run_id)
+        if attempt is None
+        else store.attempt_status(run_id, attempt)
+    )
+    if state["status"] not in TERMINAL:
+        raise ValueError("remote_training_collect_requires_terminal")
+    proof = {key: state[key] for key in ("run_id", "attempt", "status", "exit_code")}
+    return state, proof
+
+
+def local_result(
+    store: JobStore, run_id: str, include_checkpoint: bool, attempt: int | None
+) -> tuple[Path, dict[str, Any]]:
+    """Inspect the original terminal attempt and bind its relative locator."""
+    directory = store.directory(validate_run_id(run_id))
+    if type(include_checkpoint) is not bool:
+        raise ValueError("remote_training_collect_range_invalid")
+    with file_lock(directory / ".collect.lock"):
+        state, proof = _terminal_state(store, run_id, attempt)
+        result, identity, selected = _result_evidence(store, directory, state)
+        expected = directory / "attempts" / f"{proof['attempt']:04d}"
+        if selected is not None and selected != expected:
+            raise ValueError("remote_training_attempt_path_invalid")
+        receipt = inspect_artifacts(
+            result,
+            identity,
+            run_id,
+            include_checkpoint=include_checkpoint,
+            _supervisor=proof,
+        )
+        return result, {
+            "schema_version": 1,
+            "kind": "local-training-result",
+            "run_id": run_id,
+            "attempt": proof["attempt"],
+            "include_checkpoint": include_checkpoint,
+            "receipt": receipt,
+        }
+
+
+def _result_evidence(store, directory, state):
     from .milestones import read_attempt, verify_seal
 
     outcome = directory / "attempts" / f"{state['attempt']:04d}" / "outcome.json"
     if outcome.is_file():
         verify_seal(directory, read_attempt(directory, state["attempt"]))
-    manifest = json.loads((directory / _MANIFEST_FILENAME).read_text())
+    manifest_path = directory / _MANIFEST_FILENAME
+    _plain(manifest_path)
+    manifest = json.loads(manifest_path.read_text())
     attempt = attempt_directory(store, state["run_id"], state)
     result = attempt / "result" if attempt is not None else directory / "missing-result"
     _plain(result)
+    return result, manifest["identity"], attempt
+
+
+def _create_collection(store, directory, state, archive, checkpoint, proof):
+    result, identity, attempt = _result_evidence(store, directory, state)
     create_result_bundle(
         result,
         archive,
         run_id=state["run_id"],
-        identity=manifest["identity"],
+        identity=identity,
         include_checkpoint=checkpoint,
         supervisor=proof,
         coordinator_log=attempt / "worker.log" if attempt is not None else None,

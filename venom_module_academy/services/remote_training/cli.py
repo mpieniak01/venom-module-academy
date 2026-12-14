@@ -50,10 +50,17 @@ def parser():
     _add_job_commands(sub)
     for action in ("inspect-result", "import-result"):
         cmd = sub.add_parser(action)
-        cmd.add_argument("--bundle", type=operator_path, required=True)
+        cmd.add_argument(
+            "--bundle",
+            type=operator_path,
+            required=True,
+            help="Local result manifest or remote result ZIP",
+        )
         cmd.add_argument("--input-bundle", type=operator_path, required=True)
         if action == "import-result":
-            cmd.add_argument("--quarantine", type=operator_path, required=True)
+            cmd.add_argument(
+                "--quarantine", type=operator_path, help="Required for remote ZIPs"
+            )
             cmd.add_argument("--registry", type=operator_path, required=True)
             cmd.add_argument("--academy-models", type=operator_path)
             cmd.add_argument(
@@ -94,7 +101,12 @@ def _add_job_commands(sub):
                 "--checkpoint", required=True, help="Checkpoint relative to this run"
             )
         if action == "collect":
-            cmd.add_argument("--output", type=operator_path, required=True)
+            cmd.add_argument(
+                "--output",
+                type=operator_path,
+                required=True,
+                help="Local result manifest destination or remote ZIP destination",
+            )
             cmd.add_argument("--include-checkpoint", action="store_true")
             cmd.add_argument("--attempt", type=int)
 
@@ -162,6 +174,8 @@ def _handle_result(args):
     source = verify_bundle(args.input_bundle)
     if source["kind"] != "input":
         raise ValueError("remote_training_input_bundle_required")
+    if getattr(args, "execution", "remote") == "local":
+        return _handle_local_result(args, source)
     if args.action == "inspect-result":
         return verify_result_bundle(
             args.bundle,
@@ -170,19 +184,50 @@ def _handle_result(args):
         )
     from .importer import import_result
 
-    verifier = None
-    if args.verify_local:
-        if args.host_root is None:
-            raise ValueError("remote_training_local_host_config_required")
-        from .verification import verify_local
-
-        def local_reload(adapter, _identity):
-            return verify_local(adapter, args.host_root)
-
-        verifier = local_reload
+    if args.quarantine is None:
+        raise ValueError("remote_training_quarantine_required")
+    verifier = _reload_verifier(args.host_root) if args.verify_local else None
     return import_result(
         args.bundle,
         args.quarantine,
+        args.registry,
+        source["identity"],
+        source["run_id"],
+        reload_verifier=verifier,
+        academy_models=args.academy_models,
+    )
+
+
+def _reload_verifier(host_root):
+    if host_root is None:
+        raise ValueError("remote_training_local_host_config_required")
+    from .verification import verify_local
+
+    def local_reload(adapter, _identity):
+        return verify_local(adapter, host_root)
+
+    return local_reload
+
+
+def _handle_local_result(args, source):
+    from .importer import import_local_result
+    from .local_results import open_result
+
+    if args.local_root is None:
+        raise ValueError("remote_training_local_host_config_required")
+    if args.host:
+        raise ValueError("local_training_ssh_alias_not_allowed")
+    if args.action == "inspect-result":
+        _, manifest = open_result(
+            args.local_root, args.bundle, source["run_id"], source["identity"]
+        )
+        return manifest["receipt"]
+    if args.host_root is not None and args.host_root != args.local_root:
+        raise ValueError("remote_training_local_host_config_mismatch")
+    verifier = _reload_verifier(args.local_root) if args.verify_local else None
+    return import_local_result(
+        args.local_root,
+        args.bundle,
         args.registry,
         source["identity"],
         source["run_id"],

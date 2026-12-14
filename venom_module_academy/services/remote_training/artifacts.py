@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -303,6 +304,7 @@ def inspect_artifacts(
     *,
     include_checkpoint: bool = False,
     _manifest_limit: int = DATA_MANIFEST_MAX_BYTES,
+    _supervisor: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Inventory evidence, preserving failed/incomplete outcomes and reload gate."""
     root = Path(root)
@@ -310,7 +312,11 @@ def inspect_artifacts(
     validate_run_id(run_id)
     selected = _files(root, include_checkpoint)
     required = required_files(portable)
-    missing = sorted(set(required) - set(selected))
+    available = set(selected)
+    if _supervisor is not None:
+        selected.pop(_SUPERVISOR_FILENAME, None)
+        available.add(_SUPERVISOR_FILENAME)
+    missing = sorted(set(required) - available)
     errors: list[str] = []
     documents = {
         name: _document(
@@ -321,6 +327,8 @@ def inspect_artifacts(
         for name in required
         if name.endswith(".json")
     }
+    if _supervisor is not None:
+        documents[_SUPERVISOR_FILENAME] = _supervisor
     state = _check_run_documents(documents, portable, run_id, missing, errors)
     _check_artifact_files(selected, required, missing, documents, errors)
     supervisor = documents[_SUPERVISOR_FILENAME]
@@ -335,6 +343,16 @@ def inspect_artifacts(
         and state == "succeeded"
         and status.get("exit_code") == 0
     )
+    files = {
+        name: {"sha256": sha256(path), "size": path.stat().st_size}
+        for name, path in selected.items()
+    }
+    if _supervisor is not None:
+        encoded = canonical(_supervisor)
+        files[_SUPERVISOR_FILENAME] = {
+            "sha256": hashlib.sha256(encoded).hexdigest(),
+            "size": len(encoded),
+        }
     return {
         "schema_version": 1,
         "run_id": run_id,
@@ -344,10 +362,7 @@ def inspect_artifacts(
         "complete": complete,
         "missing": missing,
         "errors": sorted(errors),
-        "files": {
-            name: {"sha256": sha256(path), "size": path.stat().st_size}
-            for name, path in selected.items()
-        },
+        "files": files,
         "local_reload_required": True,
         "activation_authorized": False,
         "destroy_authorized": False,

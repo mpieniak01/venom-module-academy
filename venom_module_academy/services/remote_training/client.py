@@ -46,9 +46,6 @@ class RemoteClient:
         attempts: int = 3,
         max_bytes: int = MAX_BUNDLE_BYTES,
     ):
-        # Each local collection RPC starts a Python process. Use the full
-        # protocol allowance for downloads unless the caller set a limit.
-        local_default = chunk_bytes is None and isinstance(transport, LocalTransport)
         if chunk_bytes is None:
             chunk_bytes = _DEFAULT_CHUNK_BYTES
         if type(chunk_bytes) is not int or not 1 <= chunk_bytes <= MAX_CHUNK_BYTES:
@@ -59,7 +56,6 @@ class RemoteClient:
             raise ValueError("remote_bundle_limit_invalid")
         self.transport = transport
         self.chunk_bytes = chunk_bytes
-        self._download_bytes = MAX_CHUNK_BYTES if local_default else chunk_bytes
         self.attempts = attempts
         self.max_bytes = max_bytes
 
@@ -200,7 +196,7 @@ class RemoteClient:
             {
                 "run_id": run_id,
                 "offset": offset,
-                "max_bytes": self._download_bytes,
+                "max_bytes": self.chunk_bytes,
                 "include_checkpoint": include_checkpoint,
                 **({"attempt": attempt} if attempt is not None else {}),
             },
@@ -221,7 +217,7 @@ class RemoteClient:
         except ValueError:
             raise TransportError("remote_collect_chunk_invalid") from None
         if (
-            len(data) > self._download_bytes
+            len(data) > self.chunk_bytes
             or offset + len(data) > total
             or result["eof"] != (offset + len(data) == total)
             or (not data and not result["eof"])
@@ -257,6 +253,16 @@ class RemoteClient:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError("remote_collect_busy") from None
+            if isinstance(self.transport, LocalTransport):
+                from .local_results import collect_result
+
+                return collect_result(
+                    self.transport.config.root,
+                    run_id,
+                    destination,
+                    include_checkpoint,
+                    attempt,
+                )
             return self._collect_locked(
                 run_id, destination, include_checkpoint, attempt
             )

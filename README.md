@@ -38,7 +38,7 @@ Z katalogu Venoma uruchom odczytowy podgląd ścieżek. W razie niestandardowej 
 
 Pakiet instaluje polecenia `venom-academy-remote-training`, `venom-academy-granite-experiments`, `venom-academy-functiongemma`, `venom-academy-gemma4-operator`. Uruchamiaj je ze środowiska Pythona, w którym zainstalowano moduł, i z katalogu Venoma używanego przez operatora. Opcja `--help` pokazuje składnię i wymagane ustawienia.
 
-Przy szkoleniu na wspólnym komputerze `venom-academy-remote-training --execution local --local-root ŚCIEŻKA` zapisuje lokalny manifest wyniku w JSON przez `collect --output wynik.json`. Do `inspect-result` i `import-result` przekaż ten manifest jako `--bundle` oraz istniejący pakiet wejściowy jako `--input-bundle`. Użyj tego samego katalogu hosta. Po weryfikacji GPU `import-result --verify-local --academy-models ŚCIEŻKA` publikuje w katalogu Venoma odwołanie do adaptera w oryginalnej próbie szkoleniowej. Zachowaj katalog tej próby podczas używania wpisu. Transfer wyników między hostami SSH korzysta z pakietów ZIP i katalogu kwarantanny.
+Przy szkoleniu na wspólnym komputerze `venom-academy-remote-training --execution local --local-root ŚCIEŻKA --local-python PYTHON collect --run-id ID --output wynik.json` zapisuje lokalny manifest wyniku w JSON. Do `inspect-result` i `import-result` przekaż ten manifest jako `--bundle` oraz istniejący pakiet wejściowy jako `--input-bundle`. Użyj tego samego katalogu hosta. Po weryfikacji GPU `import-result --verify-local --academy-models ŚCIEŻKA` publikuje w katalogu Venoma odwołanie do adaptera w oryginalnej próbie szkoleniowej. Zachowaj katalog tej próby podczas używania wpisu. Transfer wyników między hostami SSH korzysta z pakietów ZIP i katalogu kwarantanny.
 
 ## Kontrolery uruchamiane poza API
 

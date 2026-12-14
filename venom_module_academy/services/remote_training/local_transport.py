@@ -55,6 +55,8 @@ class LocalTransport:
         """Run a bounded local RPC and translate process or protocol failures."""
         if action not in ACTIONS or not isinstance(payload, dict):
             raise ValueError("remote_action_invalid")
+        if action == "collect":
+            raise ValueError("local_training_collect_requires_manifest")
         try:
             raw = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
         except (TypeError, ValueError):

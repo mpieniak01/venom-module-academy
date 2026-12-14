@@ -194,11 +194,22 @@ def proof_for(run_root: Path, host: dict, identity: dict) -> Path:
     if proof["binding"] != binding(host, identity):
         raise ValueError("remote_training_new_host_qualification_required")
     path = inside(run_root, proof["qualification"])
+    result = path.parent
+    if "result" in proof:
+        relative = Path(proof["result"])
+        if (
+            len(relative.parts) != 3
+            or relative.parts[0] != "attempts"
+            or not relative.parts[1].isascii()
+            or not relative.parts[1].isdecimal()
+            or relative.parts[2] != "result"
+            or path != run_root / f"smoke-qualification-{relative.parts[1]}.json"
+        ):
+            raise ValueError("remote_training_qualification_result_invalid")
+        result = run_root / relative
     receipt = json.loads(path.read_text())
-    if (
-        json.loads((path.parent / _STATUS_FILENAME).read_text()).get("state")
-        != "succeeded"
-    ):
+    status = inside(result, _STATUS_FILENAME)
+    if json.loads(status.read_text()).get("state") != "succeeded":
         raise ValueError("remote_training_qualification_attempt_failed")
     _require_stage_qualification(identity, receipt, receipt.get("fingerprint"))
     for name, checksum in receipt["artifacts"].items():
@@ -234,33 +245,42 @@ def _run_smoke_stages(
     stage_call: Callable[..., dict],
 ) -> tuple[dict, Path]:
     checkpoint = request.get("checkpoint")
+    artifact_root = result
+    stages = [result / "stages"]
+    qualified = result / _QUALIFICATION_FILENAME
+    proof = {"binding": fingerprint}
     if checkpoint:
         previous = inside(run_root, str(Path(checkpoint) / _RECEIPT_FILENAME)).parent
         step = json.loads((previous / _RECEIPT_FILENAME).read_text())["step"]
         if step != 16 or previous.parent.name != "smoke-first":
             raise ValueError("remote_training_smoke_resume_requires_first_checkpoint")
-        first = json.loads((previous.parent / "metrics.json").read_text())
-        (result / "stages").mkdir(exist_ok=True)
-        shutil.copytree(previous.parent, result / "stages/smoke-first")
+        first = json.loads(inside(previous.parent, "metrics.json").read_text())
+        artifact_root = run_root
+        stages.append(previous.parent)
+        # Both attempts are under this root. Granite verifies paths relative to
+        # the qualification file without relocating either stage.
+        qualified = run_root / f"smoke-qualification-{result.parent.name}.json"
+        proof["result"] = result.relative_to(run_root).as_posix()
     else:
         first = stage_call("smoke-first", 16)
-    final = stage_call("smoke-resume", 4, result / "stages/smoke-first/checkpoint")
+        previous = result / "stages/smoke-first/checkpoint"
+    final = stage_call("smoke-resume", 4, previous)
     hashes = {
-        str(path.relative_to(result)): file_digest(path)
-        for path in (result / "stages").rglob("*")
+        path.relative_to(artifact_root).as_posix(): file_digest(
+            inside(artifact_root, path.relative_to(artifact_root).as_posix())
+        )
+        for stage_root in stages
+        for path in stage_root.rglob("*")
         if path.is_file()
     }
     receipt = _stage_qualification(identity, final, first, hashes)
-    write_json(result / _QUALIFICATION_FILENAME, receipt)
+    result_qualification = result / _QUALIFICATION_FILENAME
+    write_json(result_qualification, receipt)
     _require_stage_qualification(identity, receipt, final["fingerprint"])
-    qualified = result / _QUALIFICATION_FILENAME
-    write_json(
-        run_root / "qualification-proof.json",
-        {
-            "binding": fingerprint,
-            "qualification": str(qualified.relative_to(run_root)),
-        },
-    )
+    if qualified != result_qualification:
+        os.link(result_qualification, qualified)
+    proof["qualification"] = qualified.relative_to(run_root).as_posix()
+    write_json(run_root / "qualification-proof.json", proof)
     last_stage = result / "stages/smoke-resume"
     return final, last_stage
 

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .artifacts import inspect_artifacts, verify_result_bundle
+from .artifacts import inspect_artifacts, result_file, verify_result_bundle
 from .bundles import (
     MANIFEST_NAME,
     canonical,
@@ -52,15 +52,32 @@ def _current(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return manifest, receipt
 
 
-def _register(registry: Path, record: dict[str, Any]) -> None:
+def _registry_entry(registry: Path, record: dict[str, Any]) -> Path:
     validate_run_id(record.get("run_id"))
-    registry = operator_path(registry)
-    if registry.is_symlink():
-        raise ValueError("remote_training_registry_symlink")
-    registry.mkdir(parents=True, exist_ok=True, mode=0o700)
     destination = operator_path(registry / (record["run_id"] + ".json"))
     if destination.parent != registry:
         raise ValueError("remote_training_registry_path_escape")
+    return destination
+
+
+def _check_registry_entry(destination: Path, record: dict[str, Any]) -> bool:
+    if destination.is_symlink():
+        raise ValueError("remote_training_registry_conflict")
+    if destination.exists():
+        if not destination.is_file() or json.loads(destination.read_text()) != record:
+            raise ValueError("remote_training_registry_conflict")
+        return True
+    return False
+
+
+def _register(registry: Path, record: dict[str, Any]) -> None:
+    registry = operator_path(registry)
+    if registry.is_symlink():
+        raise ValueError("remote_training_registry_symlink")
+    destination = _registry_entry(registry, record)
+    registry.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if _check_registry_entry(destination, record):
+        return
     with tempfile.TemporaryDirectory(prefix=".remote-import-", dir=registry) as folder:
         staged = Path(folder) / _METADATA_FILENAME
         staged.write_bytes(canonical(record))
@@ -68,10 +85,8 @@ def _register(registry: Path, record: dict[str, Any]) -> None:
         try:
             os.link(staged, destination)
         except FileExistsError:
-            if not destination.is_symlink():
-                if json.loads(destination.read_text()) == record:
-                    return
-            raise ValueError("remote_training_registry_conflict") from None
+            if not _check_registry_entry(destination, record):
+                raise ValueError("remote_training_registry_conflict") from None
 
 
 def _verify_registered_adapter(
@@ -79,6 +94,7 @@ def _verify_registered_adapter(
     manifest: dict[str, Any],
     payload: dict[str, Any],
     provenance: dict[str, Any],
+    adapter_source: Path | None,
 ) -> None:
     if destination.is_symlink():
         raise ValueError("remote_training_academy_conflict")
@@ -94,20 +110,26 @@ def _verify_registered_adapter(
         or "chat_signature" in saved
     ):
         raise ValueError("remote_training_academy_conflict")
+    adapter = destination / "adapter"
+    if adapter.is_symlink() != (adapter_source is not None):
+        raise ValueError("remote_training_academy_conflict")
+    if adapter_source is not None and adapter.resolve(strict=True) != adapter_source:
+        raise ValueError("remote_training_academy_conflict")
     for name in (_ADAPTER_WEIGHTS_FILENAME, "adapter_config.json"):
-        target = destination / "adapter" / name
-        if (
-            target.is_symlink()
-            or (destination / "adapter").is_symlink()
-            or not target.is_file()
-        ):
+        target = (adapter_source if adapter_source is not None else adapter) / name
+        if target.is_symlink() or not target.is_file():
             raise ValueError("remote_training_academy_conflict")
         if sha256(target) != manifest["files"][name]["sha256"]:
             raise ValueError("remote_training_academy_conflict")
 
 
 def _academy_register(
-    root: Path, models: Path, manifest: dict[str, Any], proof: dict[str, Any]
+    root: Path,
+    models: Path,
+    manifest: dict[str, Any],
+    proof: dict[str, Any],
+    *,
+    adapter_source: Path | None = None,
 ) -> Path:
     """Publish the existing Academy directory/metadata contract, without signing chat."""
     validate_run_id(manifest.get("run_id"))
@@ -131,6 +153,8 @@ def _academy_register(
         "manifest_sha256": manifest["manifest_sha256"],
         "local_resume_authorized": False,
     }
+    if adapter_source is not None:
+        provenance["local_result_attempt"] = manifest["attempt"]
     payload = build_canonical_adapter_metadata(
         adapter_id=manifest["run_id"],
         base_model=manifest["identity"]["model"],
@@ -149,25 +173,69 @@ def _academy_register(
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         if destination.exists() or destination.is_symlink():
-            _verify_registered_adapter(destination, manifest, payload, provenance)
+            _verify_registered_adapter(
+                destination, manifest, payload, provenance, adapter_source
+            )
             return destination
         with tempfile.TemporaryDirectory(
             prefix=".remote-training-import-", dir=models.parent
         ) as temporary:
             staged = Path(temporary) / manifest["run_id"]
-            (staged / "adapter").mkdir(parents=True, mode=0o700)
-            for name in (_ADAPTER_WEIGHTS_FILENAME, "adapter_config.json"):
-                target = staged / "adapter" / name
-                shutil.copyfile(root / name, target)
-                target.chmod(0o600)
-                if sha256(target) != manifest["files"][name]["sha256"]:
-                    raise ValueError("remote_training_academy_copy_changed")
+            staged.mkdir(mode=0o700)
+            if adapter_source is not None:
+                (staged / "adapter").symlink_to(
+                    adapter_source, target_is_directory=True
+                )
+            else:
+                (staged / "adapter").mkdir(mode=0o700)
+                for name in (_ADAPTER_WEIGHTS_FILENAME, "adapter_config.json"):
+                    target = staged / "adapter" / name
+                    shutil.copyfile(root / name, target)
+                    target.chmod(0o600)
+                    if sha256(target) != manifest["files"][name]["sha256"]:
+                        raise ValueError("remote_training_academy_copy_changed")
             write_canonical_adapter_metadata(adapter_dir=staged, payload=payload)
             (staged / _METADATA_FILENAME).chmod(0o600)
+            _verify_registered_adapter(
+                staged, manifest, payload, provenance, adapter_source
+            )
             staged.rename(destination)
     finally:
         os.close(descriptor)
     return destination
+
+
+def _require_reload_verifier(
+    verifier: ReloadVerifier, identity: dict[str, Any]
+) -> None:
+    if not callable(verifier):
+        raise ValueError("remote_training_local_reload_required")
+    if identity.get("model") == "google/functiongemma-270m-it":
+        raise ValueError("remote_training_functiongemma_evaluation_required")
+
+
+def _trusted_reload_proof(
+    verifier: ReloadVerifier,
+    root: Path,
+    identity: dict[str, Any],
+    adapter_checksum: str,
+) -> dict[str, Any]:
+    identity_checksum = hashlib.sha256(canonical(identity)).hexdigest()
+    proof = verifier(root, identity)
+    if (
+        not isinstance(proof, dict)
+        or proof.get("status") != "PASS"
+        or proof.get("runtime_verified") is not True
+        or proof.get("identity_sha256") != identity_checksum
+        or proof.get("adapter_sha256") != adapter_checksum
+    ):
+        raise ValueError("remote_training_local_reload_failed")
+    return {
+        "status": "PASS",
+        "runtime_verified": True,
+        "identity_sha256": identity_checksum,
+        "adapter_sha256": adapter_checksum,
+    }
 
 
 def finalize_import(
@@ -178,8 +246,6 @@ def finalize_import(
     academy_models: Path | None = None,
 ) -> dict[str, Any]:
     """Invoke a trusted function now; a receipt uploaded by the host is insufficient."""
-    if not callable(verifier):
-        raise ValueError("remote_training_local_reload_required")
     root, registry = operator_path(root), operator_path(registry)
     if academy_models is not None:
         academy_models = operator_path(academy_models)
@@ -187,37 +253,22 @@ def finalize_import(
     if not receipt["complete"]:
         raise ValueError("remote_training_incomplete_import")
     identity = manifest["identity"]
-    if identity.get("model") == "google/functiongemma-270m-it":
-        raise ValueError("remote_training_functiongemma_evaluation_required")
-    identity_checksum = hashlib.sha256(canonical(identity)).hexdigest()
-    adapter_checksum = sha256(root / _ADAPTER_WEIGHTS_FILENAME)
-    proof = verifier(root, identity)
-    if (
-        not isinstance(proof, dict)
-        or proof.get("status") != "PASS"
-        or proof.get("runtime_verified") is not True
-        or proof.get("identity_sha256") != identity_checksum
-        or proof.get("adapter_sha256") != adapter_checksum
-    ):
-        raise ValueError("remote_training_local_reload_failed")
+    _require_reload_verifier(verifier, identity)
+    verified = _trusted_reload_proof(
+        verifier, root, identity, sha256(root / _ADAPTER_WEIGHTS_FILENAME)
+    )
     # A callback cannot replace bytes or amend the foreign checkpoint fingerprint.
     repeated, _ = _current(root)
     if repeated != manifest:
         raise ValueError("remote_training_import_changed_during_reload")
-    verified = {
-        "status": "PASS",
-        "runtime_verified": True,
-        "identity_sha256": identity_checksum,
-        "adapter_sha256": adapter_checksum,
-    }
     record = {
         "schema_version": 1,
         "run_id": manifest["run_id"],
         "model": identity["model"],
         "revision": identity["revision"],
         "identity": identity,
-        "identity_sha256": identity_checksum,
-        "adapter_sha256": adapter_checksum,
+        "identity_sha256": verified["identity_sha256"],
+        "adapter_sha256": verified["adapter_sha256"],
         "adapter_path": str(root.resolve()),
         "local_verification": verified,
         "activation_authorized": False,
@@ -288,3 +339,87 @@ def import_result(
     return finalize_import(
         root, registry, reload_verifier, academy_models=academy_models
     )
+
+
+def import_local_result(
+    host_root: Path,
+    source: Path,
+    registry: Path,
+    expected_identity: dict[str, Any],
+    run_id: str,
+    reload_verifier: ReloadVerifier | None = None,
+    *,
+    academy_models: Path | None = None,
+) -> dict[str, Any]:
+    """Reload and register an adapter from its original immutable job attempt."""
+    from .local_results import open_result
+
+    root, manifest = open_result(host_root, source, run_id, expected_identity)
+    receipt = manifest["receipt"]
+    response = {
+        **receipt,
+        "result_path": str(root),
+        "registered": False,
+        "activation_authorized": False,
+        "local_resume_authorized": False,
+        "destroy_authorized": False,
+    }
+    if not receipt["complete"]:
+        return {**response, "import_status": "incomplete"}
+    if reload_verifier is None:
+        return {**response, "import_status": "pending_local_reload"}
+
+    _require_reload_verifier(reload_verifier, expected_identity)
+    weights = operator_path(result_file(root, _ADAPTER_WEIGHTS_FILENAME))
+    config = operator_path(result_file(root, "adapter_config.json"))
+    if weights.parent != config.parent or not weights.is_relative_to(root):
+        raise ValueError("remote_training_local_adapter_path_invalid")
+    if json.loads(config.read_text()).get("peft_type") != "LORA":
+        raise ValueError("remote_training_local_adapter_not_lora")
+    verified = _trusted_reload_proof(
+        reload_verifier,
+        root,
+        expected_identity,
+        receipt["files"][_ADAPTER_WEIGHTS_FILENAME]["sha256"],
+    )
+    if open_result(host_root, source, run_id, expected_identity) != (root, manifest):
+        raise ValueError("remote_training_import_changed_during_reload")
+
+    record = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "model": expected_identity["model"],
+        "revision": expected_identity["revision"],
+        "identity": expected_identity,
+        "identity_sha256": verified["identity_sha256"],
+        "adapter_sha256": verified["adapter_sha256"],
+        "adapter_path": str(weights.parent),
+        "local_verification": verified,
+        "local_result_attempt": manifest["attempt"],
+        "activation_authorized": False,
+        "local_resume_authorized": False,
+    }
+    registry = operator_path(registry)
+    _check_registry_entry(_registry_entry(registry, record), record)
+    catalog = None
+    if academy_models is not None:
+        publication = {
+            "run_id": run_id,
+            "attempt": manifest["attempt"],
+            "identity": expected_identity,
+            "files": receipt["files"],
+            "manifest_sha256": hashlib.sha256(canonical(manifest)).hexdigest(),
+        }
+        catalog = _academy_register(
+            root, academy_models, publication, verified, adapter_source=weights.parent
+        )
+    _register(registry, record)
+    return {
+        **response,
+        "import_status": "registered",
+        "registered": True,
+        "academy_registered": catalog is not None,
+        "academy_path": str(catalog) if catalog else None,
+        "local_verification": verified,
+        "local_reload_required": False,
+    }
