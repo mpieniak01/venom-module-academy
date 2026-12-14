@@ -214,16 +214,32 @@ def test_rejects_symlink_in_configured_root_ancestry(tmp_path):
         plan_state_migration(paths)
 
 
-def test_preview_does_not_inventory_payload_but_checksum_rejects_symlinks(tmp_path):
+def test_inventory_checks_existing_links_without_following_them(tmp_path):
     training = tmp_path / "data/training"
     training.mkdir(parents=True)
-    (training / "dangling").symlink_to(tmp_path / "nonexistent")
+    outside = _write(tmp_path, "unrelated/weights", b"unrelated state")
+    link = training / "external"
+    link.symlink_to(outside.parent, target_is_directory=True)
+    dangling = training / "dangling"
+    dangling.symlink_to("nonexistent")
 
     paths = StatePaths.from_settings(tmp_path)
+    assert plan_state_migration(paths)["checksums"] is None
+    before = plan_state_migration(paths, checksums=True)
+    assert before["operations"] == []
+    assert before["checksums"][str(link)]["kind"] == "symlink"
+    assert before["checksums"][str(dangling)] == {
+        "kind": "symlink",
+        "size": len("nonexistent"),
+        "sha256": hashlib.sha256(b"nonexistent").hexdigest(),
+    }
+    assert len(before["checksums"]) == 2
 
-    assert plan_state_migration(paths)["paths"]["training"]["present"]
-    with pytest.raises(StateMigrationError, match="unsafe state inventory entry"):
-        plan_state_migration(paths, checksums=True)
+    outside.write_bytes(b"changed external state")
+    assert plan_state_migration(paths, checksums=True) == before
+    dangling.unlink()
+    dangling.symlink_to("also-missing")
+    assert plan_state_migration(paths, checksums=True) != before
 
 
 def test_checksum_rejects_special_file_without_opening_it(tmp_path):

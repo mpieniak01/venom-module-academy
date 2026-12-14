@@ -284,6 +284,15 @@ def _inventory(path: Path, inventory: dict[str, dict[str, str | int]]) -> None:
             raise StateMigrationError(f"state changed during fingerprinting: {path}")
     elif stat.S_ISREG(info.st_mode):
         inventory[str(path)] = _checksum(path, info)
+    elif stat.S_ISLNK(info.st_mode):
+        target = os.fsencode(os.readlink(path))
+        if _fingerprint(path.lstat()) != _fingerprint(info):
+            raise StateMigrationError(f"state changed during fingerprinting: {path}")
+        inventory[str(path)] = {
+            "kind": "symlink",
+            "size": len(target),
+            "sha256": hashlib.sha256(target).hexdigest(),
+        }
     else:
         raise StateMigrationError(f"unsafe state inventory entry: {path}")
 
