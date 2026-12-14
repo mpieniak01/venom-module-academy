@@ -42,7 +42,7 @@ Przy szkoleniu na wspólnym komputerze `venom-academy-remote-training --executio
 
 ## Kontrolery uruchamiane poza API
 
-W trakcie przełączenia Venoma zmień lokalne jednostki dopiero po zainstalowaniu i sprawdzeniu tego samego wydania modułu. Zachowaj katalog roboczy Venoma, ścieżki stanu, argumenty uruchomienia i środowisko.
+Szablony jednostek znajdują się w [scripts/systemd](scripts/systemd). W trakcie przełączenia Venoma zmień lokalne jednostki dopiero po zainstalowaniu i sprawdzeniu tego samego wydania modułu. Zachowaj katalog roboczy Venoma, ścieżki stanu, argumenty uruchomienia i środowisko.
 
 | Jednostka Venoma | Nowy moduł dla `python -m` |
 | --- | --- |
