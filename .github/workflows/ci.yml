@@ -26,7 +26,9 @@ jobs:
           python-version: "3.14"
       - name: Install host CPU test dependencies and build Academy
         run: |
-          python -m pip install -r host/requirements-ci-lite.txt build
+          python -m pip install --require-hashes -r host/requirements-granite-operator-tests.txt
+          python -m pip install build
+          python -m pip install -r venom_module_academy/training/locks/requirements-gemma4-operator-control.txt
           python -m build --wheel --outdir "$RUNNER_TEMP/academy-dist"
           python -m pip install "$RUNNER_TEMP/academy-dist/"*.whl
       - name: Test installed Academy and API contract

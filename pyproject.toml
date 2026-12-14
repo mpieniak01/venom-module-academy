@@ -24,6 +24,10 @@ namespaces = false
 venom_module_academy = [
     "training/locks/*.json",
     "training/locks/*.txt",
+    "training/profiles/*.json",
+    "training/profiles/gemma4_operator_benchmark/*.json",
+    "training/profiles/gemma4_operator_benchmark/*.jsonl",
+    "training/profiles/gemma4_operator_benchmark/fixtures/**/*",
     "training/scripts/academy/*.json",
     "training/scripts/academy/*.jsonl",
     "training/worker_payload/scripts/academy/*.py",
