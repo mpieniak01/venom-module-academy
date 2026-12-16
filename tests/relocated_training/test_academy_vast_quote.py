@@ -16,7 +16,7 @@ from venom_core.infrastructure.providers.vast.models import (
 from venom_module_academy.training.scripts.academy import vast_quote
 
 
-def offer(identifier, hourly, total, *, share="1", status="eligible"):
+def offer(identifier, hourly, total, *, share="1", status="eligible", down=None):
     return SimpleNamespace(
         status=status,
         offer={
@@ -24,6 +24,7 @@ def offer(identifier, hourly, total, *, share="1", status="eligible"):
             "cpu_ram": "64000",
             "gpu_frac": share,
             "compute_cap": 890,
+            "inet_down": down,
         },
         quote=CostQuote(
             hourly_usd=Decimal(hourly),
@@ -61,9 +62,11 @@ def planner(tmp_path, monkeypatch):
         offer(9, "0.39", "0.61"),
         offer(7, "0.4", "0.60"),
     ]
-    chosen = env.search.return_value[-1]
 
-    def plan(*args, check_offer):
+    def plan(profile, offer_id, *args, check_offer):
+        chosen = next(
+            row for row in env.search.return_value if row.offer["id"] == offer_id
+        )
         check_offer(chosen)
         env.journal.plan.return_value = SimpleNamespace(
             plan_id="planned",
@@ -77,6 +80,169 @@ def planner(tmp_path, monkeypatch):
 
     env.plan.side_effect = plan
     return env, profile
+
+
+def test_training_time_includes_all_resumes(tmp_path, monkeypatch):
+    from venom_module_academy.services.remote_training import worker
+
+    monkeypatch.setattr(worker, "_training_updates", lambda *_: 150)
+    proof = tmp_path / "source.json"
+    proof.write_text("{}")
+    stage = Mock(side_effect=[{"training_seconds": v} for v in (2, 18, 1)])
+    final, _, _ = worker._run_training_stages({}, tmp_path, tmp_path, {}, proof, stage)
+    assert final["training_segments_seconds"] == [2, 18, 1]
+
+
+def test_history_changes_only_eligible_offer_order(planner, tmp_path):
+    from zipfile import ZipFile
+    from venom_module_academy.services.training_experiments import (
+        gemma_accounting as accounting,
+    )
+
+    def save(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    root = tmp_path / "past"
+    plan = dict(
+        pair_sha256="pair",
+        code_sha256="code",
+        generation_profile_sha256="profile",
+        vast={"probe_sha256": "probe"},
+        lease_forecast=dict(seconds=55, model_seconds=30, microusd=100),
+    )
+    save(root / "vast/control/assignment.json", dict(host_id=1, machine_id=2))
+    for index, stage in enumerate(
+        ("nf4", "control.train", "control.dev", "candidate.train", "candidate.dev")
+    ):
+        folder = (
+            root / "measurement" if not index else root / "vast" / stage.split(".")[0]
+        )
+        folder.mkdir(parents=True, exist_ok=True)
+        for offset, state in ((0, "running"), (10, "completed")):
+            save(
+                root / f"supervision/{index}-{offset:03}.json",
+                dict(
+                    invocation=index,
+                    stage=stage,
+                    state=state,
+                    at=100 + 10 * index + offset,
+                ),
+            )
+        if stage.endswith(".train"):
+            archive = folder / "train.zip"
+            with ZipFile(archive, "w") as bundle:
+                bundle.writestr(
+                    "payload/metrics.json",
+                    json.dumps({"training_segments_seconds": [1, 2]}),
+                )
+            save(
+                folder / "train-verified.json",
+                dict(
+                    archive=accounting.file_fingerprint(archive),
+                    result={"complete": True},
+                ),
+            )
+        else:
+            data = dict(generation_seconds=3)
+            save(folder / "generation-intent.json", dict(request_sha256="request"))
+            save(
+                folder / "generation-reply.json",
+                dict(
+                    data=data,
+                    sha256=accounting.panel.fingerprint(data),
+                    complete=True,
+                    request_sha256="request",
+                ),
+            )
+    charges = dict(
+        lease_start=100,
+        lease_end=160,
+        billing_status="provisional",
+        billed_microusd=101,
+    )
+    row = accounting.summarize(root, plan, charges)
+    probe = accounting.summarize(root, plan, charges, probe_only=True)
+    assert probe["model_seconds"] == 3 and not probe["eligible_for_history"]
+    assert "delta_seconds" not in probe
+    assert row["model_share"] == 0.25 and not row["majority"]
+    assert row["overhead_seconds"] == 45
+    assert row["model_allocated_microusd"] == 25
+    assert row["overhead_allocated_microusd"] == 76
+    assert not accounting.summarize(root, plan, {})["eligible_for_history"]
+    assert row["delta_microusd"] == 1 and row["delta_seconds"] == 5
+    assert sum(row["allocated_microusd"].values()) == 101
+    assert row["stage_seconds"]["unattributed"] == 10
+    save(root / "report.json", dict(plan=plan, lease_accounting=row))
+    save(
+        root / "state.json",
+        dict(
+            status="completed",
+            report_sha256=accounting.file_fingerprint(root / "report.json"),
+        ),
+    )
+    current = tmp_path / "next"
+    save(current / "state.json", dict(plan=plan))
+    history = accounting.history(current)
+    assert history[(1, 2)]["penalty"] == 2
+    env, profile = planner
+    env.search.return_value[-1].offer.update(host_id=1, machine_id=2)
+    receipt = vast_quote.save_plan(
+        env,
+        profile,
+        tmp_path / "plan.json",
+        "next",
+        Decimal("0.5"),
+        Decimal("0.8"),
+        tmp_path / "profile.json",
+        history=history,
+    )
+    assert receipt["offer"] == 9
+    assert receipt["history_ranking"][-1]["offer"] == 7
+    save(current / "state.json", dict(plan={**plan, "pair_sha256": "other"}))
+    assert not accounting.history(current)
+    save(current / "state.json", dict(plan=plan))
+    save(root / "report.json", {})
+    assert not accounting.history(current)
+    for index in (0, 2, 4):
+        folder = (
+            root / "measurement"
+            if not index
+            else root / "vast" / ("control" if index == 2 else "candidate")
+        )
+        data = {"generation_seconds": 9}
+        save(
+            folder / "generation-reply.json",
+            dict(
+                data=data,
+                sha256=accounting.panel.fingerprint(data),
+                complete=True,
+                request_sha256="request",
+            ),
+        )
+    good = accounting.summarize(root, plan, charges)
+    assert good["majority"] and good["model_seconds"] == 33
+    pending = accounting.summarize(root, plan, {**charges, "billing_status": "partial"})
+    assert not pending["eligible_for_history"] and "allocated_microusd" not in pending
+    save(
+        root / "supervision/restart-001.json",
+        dict(invocation=6, stage="candidate.dev", state="running", at=140),
+    )
+    save(
+        root / "supervision/restart-002.json",
+        dict(invocation=6, stage="candidate.dev", state="completed", at=150),
+    )
+    overlap = accounting.summarize(root, plan, charges)
+    assert "overlap" in overlap["issues"] and not overlap["eligible_for_history"]
+    assert sum(overlap["stage_seconds"].values()) == 60
+    (root / "supervision/restart-002.json").unlink()
+    (root / "measurement/generation-reply.json").unlink()
+    missing = accounting.summarize(root, plan, charges)
+    assert (
+        "missing_end" in missing["issues"]
+        and "missing_or_invalid:nf4" in missing["issues"]
+    )
+    assert "model_share" not in missing
 
 
 def test_select_plan_once_without_renting(planner, tmp_path):
@@ -102,6 +268,43 @@ def test_select_plan_once_without_renting(planner, tmp_path):
     assert vast_quote.save_plan(*args) == receipt
     assert env.plan.call_count == 1
     assert env.search.call_count == 1
+    env.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("fast_rate", "hourly_limit", "expected_offer", "seconds", "estimate"),
+    [
+        ("0.45", "0.61", 2, 192, "0.354000"),
+        ("0.55", "0.61", 1, 960, "0.400000"),
+        ("0.45", "0.44", 1, 960, "0.400000"),
+    ],
+)
+def test_campaign_prices_download_time_within_budget(
+    planner, tmp_path, fast_rate, hourly_limit, expected_offer, seconds, estimate
+):
+    env, profile = planner
+    profile = profile.model_copy(
+        update={"duration_minutes": 60, "min_download_mbps": 200}
+    )
+    env.search.return_value = [
+        offer(1, "0.4", "0.4", down=200),
+        offer(2, fast_rate, fast_rate, down=1000),
+    ]
+
+    receipt = vast_quote.save_plan(
+        env,
+        profile,
+        tmp_path / "plan.json",
+        "gemma",
+        Decimal(hourly_limit),
+        Decimal("0.61"),
+        tmp_path / "profile.json",
+        weights_bytes=24_000_000_000,
+    )
+
+    assert receipt["offer"] == expected_offer
+    assert receipt["transfer_ranking"]["download_seconds_estimate"] == seconds
+    assert receipt["transfer_ranking"]["campaign_usd_estimate"] == estimate
     env.create.assert_not_called()
 
 

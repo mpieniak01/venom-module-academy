@@ -46,13 +46,19 @@ def is_sha(value: object) -> bool:
     return isinstance(value, str) and _SHA.fullmatch(value) is not None
 
 
-def reviewer_sha256() -> str:
+def reviewer_sha256(profile=reviewer.PRIMARY) -> str:
     return fingerprint(
         {
-            "model": reviewer.MODEL,
-            "provider": reviewer.PROVIDER,
-            "route": reviewer.ROUTE,
+            "model": profile.model,
+            "provider": profile.provider,
+            "route": profile.route,
             "prompt": reviewer.PROMPT,
+            "isolated_protocol": [
+                reviewer.ISOLATED,
+                reviewer.ISOLATED_PROMPT,
+                reviewer.ConversationGrade.model_json_schema(),
+                reviewer.ISOLATED_TOKENS,
+            ],
             "schema": reviewer.Review.model_json_schema(),
             "max_completion_tokens": reviewer.TOKENS,
         }
@@ -78,6 +84,7 @@ def bind_review(
     blind_intent: dict | None = None,
     panel_path: Path | None = None,
     independent_review: dict | None = None,
+    profile: reviewer.Reviewer = reviewer.PRIMARY,
 ) -> dict:
     """Rebuild the blinded review and, when available, bind the private arm key."""
     if not isinstance(packet, dict):
@@ -98,7 +105,8 @@ def bind_review(
         panel_families, panel_cases_sha = _calibration_panel(
             panel_path, blind_intent, families, cases
         )
-    jobs = [reviewer.request(case, rubric) for case in cases]
+    expanded = reviewer.review_cases(cases, rubric)
+    jobs = [reviewer.request(case, rubric, profile=profile) for case in expanded]
     manifest = read(review_dir / "manifest.json")
     if manifest.get("packet") != reviewer.digest(packet) or manifest.get(
         "requests"
@@ -109,13 +117,13 @@ def bind_review(
         raise ValueError("review_cache_binding_invalid")
     payer = reviewer.digest(str(operator_path(review_dir)))
     receipts, rows, spent = {}, [], Decimal(0)
-    for case, job in zip(cases, jobs, strict=True):
+    for case, job in zip(expanded, jobs, strict=True):
         token = reviewer.digest(job)
         row = read(review_dir / f"{token}.json")
         if (
             row.get("state") != "received"
-            or row.get("model") != reviewer.MODEL
-            or row.get("provider") != reviewer.PROVIDER
+            or row.get("model") != profile.model
+            or row.get("provider") != profile.provider
             or row.get("finish") != "stop"
             or not isinstance(row.get("content"), str)
             or not isinstance(row.get("id"), str)
@@ -151,6 +159,7 @@ def bind_review(
                 receipts[token] = fingerprint(entry)
                 if entry_body["payer"] == payer:
                     spent += cost
+    rows = reviewer.merge_reviews(expanded, rows)
     saved = read(review_dir / "review.json")
     if saved != {"bundle_id": bundle, "grades": rows}:
         raise ValueError("saved_review_differs_from_receipts")
@@ -158,7 +167,7 @@ def bind_review(
     progress = read(review_dir / "progress.json")
     cost = _usd(progress.get("usd"))
     if (
-        progress.get("cases") != len(cases)
+        progress.get("cases") != len(expanded)
         or progress.get("requests") != len(receipts)
         or cost != spent
         or cost > _usd(manifest.get("budget"))
@@ -168,7 +177,7 @@ def bind_review(
         "bundle_id": bundle,
         "review_sha256": fingerprint(saved),
         "rubric_sha256": rubric_sha,
-        "reviewer_sha256": reviewer_sha256(),
+        "reviewer_sha256": reviewer_sha256(profile),
         "manifest_sha256": fingerprint(manifest),
         "receipts_sha256": fingerprint(receipts),
         "family_map_sha256": fingerprint(families),
@@ -480,7 +489,9 @@ def register(evidence: dict) -> dict:
     }
 
 
-def verify(qualification: object, comparison: dict) -> dict:
+def verify(
+    qualification: object, comparison: dict, *, exact_turns: bool = False
+) -> dict:
     if not isinstance(qualification, dict) or qualification.get("schema_version") != 1:
         raise ValueError("review_qualification_missing")
     expected = register(qualification.get("evidence"))
@@ -498,4 +509,14 @@ def verify(qualification: object, comparison: dict) -> dict:
         raise ValueError("comparison_families_invalid")
     if set(campaign_families.values()).intersection(evidence["case_families"].values()):
         raise ValueError("review_qualification_family_overlap")
-    return expected["assessment"]
+    assessment = expected["assessment"]
+    if exact_turns:
+        turns = reviewer.concordance(evidence["review"], evidence["reference"])
+        if turns["matched"] != turns["turns"]:
+            assessment = {
+                **assessment,
+                "qualified": False,
+                "reasons": [*assessment["reasons"], "qualification_turn_disagreement"],
+            }
+        return {**assessment, "turn_agreement": turns}
+    return assessment

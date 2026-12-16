@@ -2288,7 +2288,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RemoteTextSpec"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RemoteTextSpec"
+                  },
+                  {
+                    "$ref": "#/components/schemas/GemmaSpec"
+                  }
+                ],
+                "title": "Spec"
               }
             }
           },
@@ -5283,6 +5291,42 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "GemmaSpec": {
+        "properties": {
+          "program": {
+            "type": "string",
+            "const": "gemma_pair_v1",
+            "title": "Program"
+          },
+          "campaign_id": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$",
+            "title": "Campaign Id"
+          },
+          "max_seconds": {
+            "type": "integer",
+            "maximum": 604800.0,
+            "minimum": 1.0,
+            "title": "Max Seconds"
+          },
+          "max_cost_microusd": {
+            "type": "integer",
+            "maximum": 1000000000.0,
+            "minimum": 1.0,
+            "title": "Max Cost Microusd"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "program",
+          "campaign_id",
+          "max_seconds",
+          "max_cost_microusd"
+        ],
+        "title": "GemmaSpec"
       }
     }
   }

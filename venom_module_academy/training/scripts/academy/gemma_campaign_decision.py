@@ -30,7 +30,7 @@ from venom_module_academy.training.scripts.academy import (
     gemma_review_qualification as review,
 )
 
-_MIN_GAIN_FAMILIES = 2
+MIN_GAIN_FAMILIES = 2
 
 
 def _arm(value: dict) -> tuple[dict, dict]:
@@ -61,8 +61,10 @@ def _arm(value: dict) -> tuple[dict, dict]:
     return marks, summary
 
 
-def _comparison(comparison: dict, candidate: str) -> tuple[dict, dict]:
-    parent = comparison["base"]
+def _comparison(
+    comparison: dict, candidate: str, *, reference: str | None = None
+) -> tuple[dict, dict]:
+    parent = reference or comparison["base"]
     if (
         comparison.get("status") != "diagnostic_only"
         or comparison.get("activation_authorized") is not False
@@ -178,7 +180,11 @@ def _verdict(result: dict, status: str, *reasons: str) -> dict:
 
 
 def decide(
-    comparison: dict | None, candidate: str, qualification: dict | None = None
+    comparison: dict | None,
+    candidate: str,
+    qualification: dict | None = None,
+    *,
+    control: str | None = None,
 ) -> dict:
     """Issue a fail-closed stage decision. It never authorizes activation."""
     result: dict[str, Any] = {
@@ -195,12 +201,25 @@ def decide(
         return _verdict(result, "unresolved", "comparison_missing")
     try:
         quality, marks = _comparison(comparison, candidate)
+        if control is not None:
+            if (
+                control == comparison["base"]
+                or control not in comparison["adapter_bindings"]
+            ):
+                raise ValueError("comparison_control_unbound")
+            control_quality, control_marks = _comparison(
+                comparison, candidate, reference=control
+            )
+            marks.update(control_marks)
+            result["control_quality"] = control_quality
         result["comparison_sha256"] = compare.fingerprint(comparison)
         result["quality"] = quality
     except (KeyError, TypeError, ValueError, AttributeError):
         return _verdict(result, "unresolved", "comparison_malformed")
 
-    if any(quality["unresolved"].values()):
+    if any(quality["unresolved"].values()) or (
+        control is not None and any(control_quality["unresolved"].values())
+    ):
         return _verdict(result, "unresolved", "conversation_review_unresolved")
 
     try:
@@ -221,21 +240,33 @@ def decide(
 
     if secondary is not None and secondary["disagreements"]:
         return _verdict(result, "unresolved", "decision_review_disagreement")
+    if control is not None and secondary is None:
+        return _verdict(result, "unresolved", "independent_review_required")
     regressions = []
     if quality["new_critical"]:
         regressions.append("new_critical_errors")
     if quality["delta"]["losses"]:
         regressions.append("parent_conversations_lost")
+    if control is not None:
+        if control_quality["new_critical"]:
+            regressions.append("new_critical_vs_control")
+        if control_quality["delta"]["losses"]:
+            regressions.append("control_conversations_lost")
     if regressions:
         return _verdict(result, "regression", *regressions)
     if quality["candidate"]["critical"]:
         return _verdict(result, "no_improvement", "critical_errors_remain")
-    if len(quality["delta"]["gains"]) < _MIN_GAIN_FAMILIES:
+    if len(quality["delta"]["gains"]) < MIN_GAIN_FAMILIES:
         return _verdict(result, "no_improvement", "insufficient_conversation_gain")
     if not quality["families_bound"]:
         return _verdict(result, "unresolved", "comparison_families_missing")
-    if len(quality["gained_families"]) < _MIN_GAIN_FAMILIES:
+    if len(quality["gained_families"]) < MIN_GAIN_FAMILIES:
         return _verdict(result, "no_improvement", "insufficient_independent_families")
+    if (
+        control is not None
+        and len(control_quality["gained_families"]) < MIN_GAIN_FAMILIES
+    ):
+        return _verdict(result, "no_improvement", "insufficient_gain_vs_control")
     if secondary is None:
         return _verdict(result, "unresolved", "independent_review_required")
     return _verdict(result, "confirmation_required", "recovered_independent_families")

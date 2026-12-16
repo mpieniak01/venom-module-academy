@@ -275,7 +275,18 @@ def load_arm(
 
 
 def prepare(spec: dict) -> dict:
-    """Preflight one matched comparison before the provisioner can spend on it."""
+    """Preflight the full program with all three sealed panels."""
+    return _prepare(spec, ("dev", "confirmation", "final"))
+
+
+def prepare_dev_pilot(spec: dict) -> dict:
+    """Build a diagnostic pair without resolving confirmation or final paths."""
+    result = _prepare(spec, ("dev",))
+    result["next_stage"] = "remote_dev_pilot"
+    return result
+
+
+def _prepare(spec: dict, splits: tuple[str, ...]) -> dict:
     profile = GemmaProfile.load(Path(spec["profile"]))
     parent = spec["control"]["parent"]
     if (
@@ -302,7 +313,7 @@ def prepare(spec: dict) -> dict:
     if focus.get("kind") != "gemma_program_focus" or not focus.get("focus"):
         raise ValueError("program_focus_missing")
     panels, seals, split_keys = {}, {}, {}
-    for split in ("dev", "confirmation", "final"):
+    for split in splits:
         panels[split], seals[split] = read_panel(Path(spec[split]))
     report, inputs, material = {}, {}, {}
     for arm in ("control", "candidate"):
@@ -320,7 +331,26 @@ def prepare(spec: dict) -> dict:
     delta = Decimal(abs(tokens[0] - tokens[1])) / max(tokens)
     if delta > difference_limit:
         raise ValueError("program_supervised_exposure_differs")
+    extra = {}
+    if "arms" in focus:
+        from venom_module_academy.training.scripts.academy import (
+            gemma_competence as competence,
+        )
+
+        policy = focus["competence"]
+        competence.annotated(panels["dev"], policy)
+        if digest(panels["dev"]) != focus["dev_digest"]:
+            raise ValueError("competence_dev_changed")
+        if policy["target"] != focus["focus"] or any(
+            read(Path(spec[arm]["source"])) != focus["arms"][arm] for arm in material
+        ):
+            raise ValueError("competence_source_changed")
+        extra["competence"] = {
+            **policy,
+            "max_supervised_token_difference": str(difference_limit),
+        }
     return {
+        **extra,
         "schema_version": 1,
         "kind": "gemma_program_pair",
         "focus": focus["focus"],
@@ -371,19 +401,62 @@ def bind_arm(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--competence", type=Path)
+    source.add_argument("--dev96-material", type=Path)
     source.add_argument("--studio", type=Path)
     source.add_argument("--spec", type=Path)
+    source.add_argument("--dev-pilot", type=Path)
+    source.add_argument("--execution-plan", type=Path)
+    parser.add_argument("--estimates", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if (args.execution_plan is None) != (args.estimates is None):
+        parser.error("--execution-plan and --estimates must be used together")
     output = operator_path(args.output)
     output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with file_lock(output.with_suffix(output.suffix + ".lock")):
-        result = recommend(args.studio) if args.studio else prepare(read(args.spec))
+        if material_job := (args.competence or args.dev96_material):
+            from venom_module_academy.training.scripts.academy import gemma_competence
+
+            job = read(material_job)
+            cases, _ = read_panel(Path(job["dev"]))
+            archive = read(Path(job["archive"]))
+            limits = {k: job[k] for k in ("min_gain", "max_microusd")}
+            if args.dev96_material:
+                result = gemma_competence.dev96_material(archive, cases, **limits)
+            else:
+                result = gemma_competence.material(
+                    read(Path(job["measurement"]))["competence"],
+                    archive,
+                    cases,
+                    priorities=job.get("priorities"),
+                    **limits,
+                )
+            for arm, records in result["arms"].items():
+                target = output.with_name(output.stem + "-" + arm + ".json")
+                if target.exists() and read(target) != records:
+                    raise ValueError("competence_material_changed")
+                if not target.exists():
+                    atomic_json(target, records)
+        elif args.execution_plan:
+            from .gemma_execution_plan import plan_pilot
+
+            result = plan_pilot(args.execution_plan, read(args.estimates))
+        elif args.dev_pilot:
+            result = prepare_dev_pilot(read(args.dev_pilot))
+        else:
+            result = recommend(args.studio) if args.studio else prepare(read(args.spec))
         if output.exists():
             if read(output) != result:
                 raise ValueError("program_plan_changed")
         else:
             atomic_json(output, result)
+    if material_job:
+        result = {
+            "focus": result["focus"],
+            "output": str(output),
+            "training_started": False,
+        }
     print(json.dumps(result, ensure_ascii=False))
 
 

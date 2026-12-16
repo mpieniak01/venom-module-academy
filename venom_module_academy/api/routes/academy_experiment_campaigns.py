@@ -23,6 +23,7 @@ from venom_module_academy.services.training_experiments.quality_history import (
     list_records,
 )
 from venom_module_academy.services.training_experiments.quality_schema import EvidenceId
+from venom_module_academy.services.training_experiments.remote_gemma import GemmaSpec
 from venom_module_academy.services.training_experiments.remote_text import (
     RemoteTextSpec,
     remote_text_service,
@@ -128,7 +129,7 @@ def list_remote_text() -> dict:
 
 
 @remote_router.post("/plan")
-def plan_remote_text(spec: RemoteTextSpec) -> dict:
+def plan_remote_text(spec: RemoteTextSpec | GemmaSpec) -> dict:
     return call_experiment(lambda: remote_text_service().plan(spec))
 
 
@@ -155,7 +156,8 @@ def download_remote_text(campaign_id: CampaignId, run_id: str) -> FileResponse:
         return {"path": remote_text_service().evidence_archive(campaign_id, run_id)}
 
     path = call_experiment(locate)["path"]
-    return FileResponse(path, media_type="application/x-tar", filename=path.name)
+    media = "application/json" if path.name == "report.json" else "application/x-tar"
+    return FileResponse(path, media_type=media, filename=path.name)
 
 
 router.include_router(remote_router)

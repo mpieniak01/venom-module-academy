@@ -1,5 +1,9 @@
 # Academy dla Venoma
 
+[Roadmapa PR 3A–4C](docs/roadmap-academy.md) opisuje pojedynczy najem, transfer, interwencje i [doszkalanie kompetencji](docs/kompetencje-jezykowe-pl.md) sprawdzane na zaślepkach.
+
+[Plan wdrożenia zdalnej kampanii polskiego czatu](docs/polski-czat-kampania-zdalna.md) opisuje integrację kolejki, wykonawcy Gemmy i automatycznej oceny.
+
 Academy jest opcjonalnym modułem Venoma do szkolenia modeli i adapterów. Obsługuje przygotowanie danych, trening lokalny i zdalny, wznowienia prób, ocenę jakości i rozliczenia kampanii. Venom obsługuje wspólny katalog oraz wybór, zgodność i uruchamianie modeli i adapterów w czacie.
 
 ## Wersja próbna

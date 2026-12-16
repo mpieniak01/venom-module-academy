@@ -5,13 +5,18 @@ import importlib.metadata
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from venom_core.services.runtime_admission import RuntimeAdmission
 from venom_module_academy.services.gemma4_operator.profile import MODEL, REVISION
 from venom_module_academy.services.gemma4_operator.training import verified_checkpoint
 from venom_module_academy.services.granite_operator.contract import file_digest
-from venom_module_academy.services.layout import worker_pythonpath
+from venom_module_academy.services.layout import (
+    CORE_ROOT,
+    MODULE_ROOT,
+    worker_pythonpath,
+)
 from venom_module_academy.services.model_worker_identity import MODEL_SERVICES
 from venom_module_academy.services.remote_training.bundles import sha256
 from venom_module_academy.services.remote_training.client import validate_run_id
@@ -90,7 +95,12 @@ def generate(job, host, checkpoint, snapshot_result):
             or sha256(snapshot / name) != info["sha256"]
         ):
             raise ValueError("snapshot_changed")
-    if verified_checkpoint(checkpoint, job["receipt"]["fingerprint"]) != job["receipt"]:
+    arms = _requested_arms(job)
+    if (
+        "candidate" in arms
+        and verified_checkpoint(checkpoint, job["receipt"]["fingerprint"])
+        != job["receipt"]
+    ):
         raise ValueError("checkpoint_changed")
     torch.manual_seed(job["seed"])
     tokenizer = AutoTokenizer.from_pretrained(
@@ -125,22 +135,30 @@ def generate(job, host, checkpoint, snapshot_result):
             MODEL_SERVICES / "gemma4_operator" / "training_worker.py"
         ),
     }
-    for arm in _ARMS:
+    generation_seconds = 0.0
+    for arm in arms:
         if arm == "candidate":
             model = PeftModel.from_pretrained(
                 model, str(checkpoint), is_trainable=False, local_files_only=True
             ).eval()
         result[arm] = []
         for turns in job["questions"]:
+            started = time.monotonic()
             result[arm].append(dialogue(model, tokenizer, turns, job))
+            generation_seconds += time.monotonic() - started
             snapshot_result(result)
+    result["generation_seconds"] = generation_seconds
     return result
 
 
 def main():
     root = Path(sys.argv[1])
     host = load_host(root)
-    if host["execution"] != "remote" or Path(host["code_root"]).resolve() != Path.cwd():
+    if (
+        host["execution"] != "remote"
+        or Path(host["code_root"]).resolve() != CORE_ROOT
+        or Path.cwd() != MODULE_ROOT
+    ):
         raise ValueError("dedicated_remote_host_required")
     if os.path.abspath(sys.executable) != os.path.abspath(host["worker_python"]):
         if os.environ.get("VENOM_GEMMA_EVAL_REEXEC") == "1":
@@ -158,15 +176,20 @@ def main():
         )
     job = json.load(sys.stdin)
     run = validate_run_id(job["run_id"])
-    path = (
-        root
-        / "runs"
-        / run
-        / "attempts"
-        / f"{int(job['attempt']):04d}"
-        / "result"
-        / "checkpoint"
-    )
+    if _requested_arms(job) == ("base",):
+        path = root / "gemma-baselines" / run / "result" / "checkpoint"
+        if not job.get("recover_only"):
+            path.parents[1].mkdir(mode=0o700, parents=True, exist_ok=True)
+    else:
+        path = (
+            root
+            / "runs"
+            / run
+            / "attempts"
+            / f"{int(job['attempt']):04d}"
+            / "result"
+            / "checkpoint"
+        )
     output = _resume_or_generate(job, host, path, run)
     print(json.dumps(output, ensure_ascii=False))
 
@@ -192,11 +215,24 @@ def _saved(path, digest):
     return saved
 
 
+def _requested_arms(job):
+    if "base_only" in job:
+        if (
+            job["base_only"] is not True
+            or "candidate_only" in job
+            or "receipt" in job
+            or "attempt" in job
+        ):
+            raise ValueError("invalid_baseline_request")
+        return ("base",)
+    return ("candidate",) if job.get("candidate_only") is True else _ARMS
+
+
 def _snapshot(parts, digest, data):
     # The generator appends one conversation at a time, base before candidate.
     arm = "candidate" if data.get("candidate") else "base"
     index = len(data[arm]) - 1
-    if arm == "base" and index == 0:
+    if index == 0 and (arm == "base" or "base" not in data):
         metadata = {k: v for k, v in data.items() if k not in _ARMS}
         atomic_json(parts / "metadata.json", _envelope(digest, metadata))
     row = {"arm": arm, "index": index, "turns": data[arm][index]}
@@ -244,13 +280,13 @@ def _recover_arm(parts, digest, arm, expected):
     return rows
 
 
-def _recover_parts(parts, digest, questions):
+def _recover_parts(parts, digest, questions, arms=_ARMS):
     data = _saved(parts / "metadata.json", digest)["data"]
-    for arm in _ARMS:
+    for arm in arms:
         rows = _recover_arm(parts, digest, arm, len(questions))
         data[arm] = rows
     complete = bool(questions) and all(
-        _matches_panel(data.get(arm), questions) for arm in _ARMS
+        _matches_panel(data.get(arm), questions) for arm in arms
     )
     return _envelope(digest, data, complete=complete)
 
@@ -265,7 +301,9 @@ def _resume_or_generate(job, host, path, run):
     if recover:
         if target.exists():
             return _saved(target, digest)
-        return _recover_parts(parts, digest, job.get("questions", []))
+        return _recover_parts(
+            parts, digest, job.get("questions", []), _requested_arms(job)
+        )
 
     def snapshot(data):
         _snapshot(parts, digest, data)

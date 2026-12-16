@@ -19,6 +19,7 @@ from venom_module_academy.services.remote_training.transport import TransportErr
 from venom_core.core.environment_policy import ensure_data_mutation_allowed
 from venom_core.infrastructure.providers.vast.client import VastError
 
+from . import remote_gemma
 from .campaign import CampaignService
 from .campaign_schema import CampaignId, CampaignSpec, Digest
 from .remote_text_evidence import (
@@ -28,7 +29,7 @@ from .remote_text_evidence import (
     sync_run,
 )
 from .remote_text_qualification import read_qualification
-from .retention import fingerprint, read_object
+from .retention import file_fingerprint, fingerprint, read_object
 
 _STATE_FILENAME = "state.json"
 
@@ -132,12 +133,14 @@ class RemoteTextService:
         host: Callable[[str, str, dict], Host],
         *,
         clock: Callable[[], float] = time,
+        gemma: remote_gemma.Executor | None = None,
     ):
         self.local = local
         self.root = operator_path(local.experiments.root / "remote-text")
         self.rental = rental
         self.host = host
         self.clock = clock
+        self.gemma = gemma
 
     def directory(self, campaign_id: str) -> Path:
         return operator_path(self.root / _CAMPAIGN_ID.validate_python(campaign_id))
@@ -147,7 +150,7 @@ class RemoteTextService:
         state = read_object(directory / _STATE_FILENAME)
         if (directory / "stop.json").exists():
             state["stop_requested"] = True
-        if state["status"] == "completed":
+        if state["status"] == "completed" and not self._gemma(state):
             self._show_qualification(directory, state)
         return state
 
@@ -207,8 +210,15 @@ class RemoteTextService:
             raise ValueError("campaign_remote_transfer_budget_exceeded")
         return quote
 
-    def plan(self, spec: RemoteTextSpec) -> dict:
+    @staticmethod
+    def _gemma(state: dict) -> bool:
+        return state["plan"]["request"].get("program") == "gemma_pair_v1"
+
+    def plan(self, spec: RemoteTextSpec | remote_gemma.GemmaSpec) -> dict:
         ensure_data_mutation_allowed("academy_campaign_remote_plan")
+        if isinstance(spec, remote_gemma.GemmaSpec):
+            expected = remote_gemma.plan(self.directory(spec.campaign_id), spec)
+            return self._store_plan(spec.campaign_id, expected, {})
         campaign = _remote_spec(spec)
         local_plan = self.local.validate(campaign)
         request = spec.model_dump(
@@ -222,23 +232,26 @@ class RemoteTextService:
         review = campaign.conversation_review
         if review is not None and review.automatic is not None:
             expected["conversation_review"] = local_plan["conversation_review"]
-        plan_hash = fingerprint(expected)
         quote = self._quote(spec, campaign.budget.max_seconds)
         reserve = quote["cleanup_reserve_seconds"]
         if campaign.budget.trial_seconds + reserve > campaign.budget.max_seconds:
             raise ValueError("campaign_remote_trial_exceeds_work_window")
-        directory = self.directory(campaign.campaign_id)
+        return self._store_plan(campaign.campaign_id, expected, quote)
+
+    def _store_plan(self, campaign_id: str, expected: dict, quote: dict) -> dict:
+        plan_hash = fingerprint(expected)
+        directory = self.directory(campaign_id)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with file_lock(self.root / ".catalog.lock"):
             directory.mkdir(mode=0o700, exist_ok=True)
             path = directory / _STATE_FILENAME
             if path.exists():
-                state = self.status(campaign.campaign_id)
+                state = self.status(campaign_id)
                 if state["plan_sha256"] != plan_hash:
                     raise ValueError("campaign_plan_conflict")
                 return state
             state = {
-                "campaign_id": campaign.campaign_id,
+                "campaign_id": campaign_id,
                 "status": "planned",
                 "plan_sha256": plan_hash,
                 "plan": expected,
@@ -255,6 +268,16 @@ class RemoteTextService:
                 "result": None,
                 "error": None,
             }
+            if self._gemma(state):
+                blockers = expected["blockers"]
+                state.update(
+                    intents={},
+                    receipts={},
+                    billing="not_started",
+                    cost_microusd=0,
+                    next_step="blocked" if blockers else "start",
+                    error="campaign_gemma_plan_blocked" if blockers else None,
+                )
             atomic_json(path, state)
             return state
 
@@ -290,6 +313,24 @@ class RemoteTextService:
                 for other in self.list()
             ):
                 raise ValueError("campaign_remote_already_active")
+            if self._gemma(state):
+                remote_gemma.check(directory, state)
+                if self.gemma is None:
+                    raise ValueError("campaign_gemma_executor_unavailable")
+                if hasattr(self.gemma, "authorize"):
+                    try:
+                        self.gemma.authorize(directory, state)
+                    except (KeyError, TypeError, AttributeError) as exc:
+                        raise ValueError("campaign_gemma_policy_invalid") from exc
+                started = self.clock()
+                state.update(
+                    status="queued",
+                    started_at=started,
+                    next_step="control",
+                    deadline_at=started + state["plan"]["request"]["max_seconds"],
+                )
+                atomic_json(directory / _STATE_FILENAME, state)
+                return state
             spec = RemoteTextSpec.model_validate(state["plan"]["request"])
             seconds = spec.campaign.budget.max_seconds
             quote = self._quote(spec, seconds)
@@ -315,7 +356,9 @@ class RemoteTextService:
         directory = self.directory(campaign_id)
         with file_lock(directory / ".stop.lock"):
             state = self.status(campaign_id)
-            if state["status"] in {"queued", "running", "finalizing"}:
+            if state["status"] in {"queued", "running", "finalizing"} or (
+                self._gemma(state) and state["status"] == "cleanup_pending"
+            ):
                 state["stop_requested"] = True
                 atomic_json(directory / "stop.json", {"requested_at": self.clock()})
             return state
@@ -479,6 +522,10 @@ class RemoteTextService:
             state = self.status(campaign_id)
             if state["status"] in {"planned", "completed"}:
                 return state
+            if self._gemma(state):
+                remote_gemma.tick(directory, state, self.gemma, self.clock)
+                atomic_json(directory / _STATE_FILENAME, state)
+                return state
             spec = RemoteTextSpec.model_validate(state["plan"]["request"])
             try:
                 if state["status"] in {"queued", "running"}:
@@ -505,6 +552,13 @@ class RemoteTextService:
 
     def evidence_archive(self, campaign_id: str, run_id: str) -> Path:
         state = self.status(campaign_id)
+        if self._gemma(state):
+            if run_id != "report" or not state.get("report_sha256"):
+                raise FileNotFoundError(run_id)
+            path = self.directory(campaign_id) / "report.json"
+            if file_fingerprint(path) != state["report_sha256"]:
+                raise ValueError("campaign_gemma_report_changed")
+            return path
         if run_id not in state["evidence"]:
             raise FileNotFoundError(run_id)
         return artifact_path(self.directory(campaign_id) / "evidence", run_id)
@@ -527,4 +581,9 @@ def remote_text_service() -> RemoteTextService:
             expected_commit=endpoint["commit"],
         )
 
-    return RemoteTextService(campaign_service(), rental, host)
+    from .gemma_vast_executor import VastExecutor
+
+    local = campaign_service()
+    return RemoteTextService(
+        local, rental, host, gemma=VastExecutor(rental, local.experiments.root)
+    )

@@ -70,7 +70,26 @@ def main(argv=None):
         result = check(args.cases)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         # Docker/provider stderr may contain sensitive configuration.
-        print(json.dumps({"status": "FAIL", "error_type": type(error).__name__}))
+        stage = {
+            "sandbox_check_failed:readonly": "readonly",
+            "sandbox_check_failed:writable": "writable",
+            "sandbox_check_cleanup_failed": "cleanup",
+        }.get(str(error), "sandbox")
+        if isinstance(error, subprocess.CalledProcessError) and isinstance(
+            error.cmd, list
+        ):
+            if error.cmd[:1] == ["docker"] and error.cmd[1:2] in (
+                ["run"],
+                ["exec"],
+                ["ps"],
+                ["rm"],
+            ):
+                stage = "docker_" + error.cmd[1]
+        print(
+            json.dumps(
+                {"status": "FAIL", "error_type": type(error).__name__, "stage": stage}
+            )
+        )
         return 1
     print(json.dumps(result))
     return 0
