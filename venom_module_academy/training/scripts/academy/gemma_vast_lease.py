@@ -148,6 +148,8 @@ def check_prepared(rental, cfg):
 
 def qualify(rental, cfg, binding):
     host = check_prepared(rental, cfg)
+    if "program_arm" in cfg and cfg.get("academy_module"):
+        host["academy_module"] = True
     receipt = rental.qualify_prepared(**binding, **host)
     if (
         receipt["instance_id"] != cfg["prepared_host"]["instance_id"]

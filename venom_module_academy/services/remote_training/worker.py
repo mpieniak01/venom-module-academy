@@ -311,6 +311,7 @@ def _run_training_stages(
     stage_call: Callable[..., dict],
 ) -> tuple[dict, Path, int]:
     updates = _training_updates(request, identity)
+    durations = []
     checkpoint = request.get("checkpoint")
     if checkpoint:
         checkpoint = inside(run_root, str(Path(checkpoint) / _RECEIPT_FILENAME)).parent
@@ -330,6 +331,7 @@ def _run_training_stages(
             first_stage = "continue"
         count = min(12, updates - steps)
         final = stage_call(first_stage, count, source)
+        durations.append(final.get("training_seconds"))
         steps += count
         last_stage = result / "stages" / first_stage
         checkpoint = last_stage / "checkpoint"
@@ -338,6 +340,7 @@ def _run_training_stages(
         count = min(128, updates - steps)
         label = "train-resume" if first_resume else f"train-resume-{steps + count:04d}"
         final = stage_call("train-resume", count, checkpoint, label=label)
+        durations.append(final.get("training_seconds"))
         last_stage = result / "stages" / label
         checkpoint = last_stage / "checkpoint"
         steps += count
@@ -345,6 +348,8 @@ def _run_training_stages(
     if qualified is None:
         raise ValueError("remote_training_smoke_required")
     shutil.copyfile(qualified, result / _QUALIFICATION_FILENAME)
+    if all(type(value) in (float, int) and value > 0 for value in durations):
+        final["training_segments_seconds"] = durations
     return final, last_stage, updates
 
 

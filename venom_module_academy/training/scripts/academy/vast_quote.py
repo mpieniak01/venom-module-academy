@@ -106,6 +106,15 @@ def save_quote(profile: WorkloadProfile, output: Path) -> None:
         atomic_json(output, quote(profile))
 
 
+def _transfer_estimate(row, reference_mbps, weight_megabits):
+    reported_mbps = amount(row.offer.get("inet_down"))
+    reference_seconds = weight_megabits / reference_mbps
+    download_seconds = weight_megabits / max(reference_mbps, reported_mbps or 0)
+    saved_hours = (reference_seconds - download_seconds) / Decimal(3600)
+    estimated_usd = row.quote.total_usd - row.quote.hourly_usd * saved_hours
+    return estimated_usd, download_seconds
+
+
 def save_plan(
     env: Environments,
     profile: WorkloadProfile,
@@ -114,8 +123,11 @@ def save_plan(
     max_hourly: Decimal,
     max_total: Decimal,
     ssh_config_path: Path,
+    *,
+    weights_bytes: int = 0,
+    history: dict | None = None,
 ) -> dict:
-    """Bind the least expensive suitable offer to a sealed local plan."""
+    """Bind a suitable, budgeted offer to a sealed local plan."""
     output = operator_path(output)
     profile = _academy_profile(profile)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", campaign_id):
@@ -159,18 +171,41 @@ def save_plan(
         if available_credit is None:
             raise ValueError("vast_credit_unavailable")
         price_cap = min(max_total, available_credit)
-        candidates = eligible_offers(env.search(profile), profile)
-        candidate = next(
-            (
-                row
-                for row in candidates
-                if row.quote.hourly_usd <= max_hourly
-                and row.quote.total_usd <= price_cap
-            ),
-            None,
-        )
-        if candidate is None:
+        candidates = [
+            row
+            for row in eligible_offers(env.search(profile), profile)
+            if row.quote.hourly_usd <= max_hourly and row.quote.total_usd <= price_cap
+        ]
+        if not candidates:
             raise ValueError("no_vast_offer_within_budget")
+        reference_mbps = Decimal(str(profile.min_download_mbps))
+        weight_megabits = Decimal(weights_bytes) * 8 / Decimal(1_000_000)
+        # Keep the rest of the quoted rental time and transfer charges fixed.
+        # Apply the estimate only when the reference download fits the window.
+        rank_by_transfer = (
+            0 < weight_megabits < reference_mbps * profile.duration_minutes * 60
+        )
+        if rank_by_transfer:
+            candidates.sort(
+                key=lambda row: _transfer_estimate(
+                    row, reference_mbps, weight_megabits
+                )[0]
+            )
+
+        def score(row):
+            price = (
+                _transfer_estimate(row, reference_mbps, weight_megabits)[0]
+                if rank_by_transfer
+                else row.quote.total_usd
+            )
+            sample = (history or {}).get(
+                (row.offer.get("host_id"), row.offer.get("machine_id"))
+            )
+            return price * Decimal(str(sample["penalty"])) if sample else price
+
+        if history:
+            candidates.sort(key=score)
+        candidate = candidates[0]
 
         def check_offer(assessment):
             if not eligible_offers([assessment], profile):
@@ -196,6 +231,27 @@ def save_plan(
             "quote": plan.assessment.quote.model_dump(mode="json"),
             "rented": False,
         }
+        if history:
+            receipt["history_ranking"] = [
+                {
+                    "offer": row.offer["id"],
+                    "score": str(score(row)),
+                    "history": history.get(
+                        (row.offer.get("host_id"), row.offer.get("machine_id"))
+                    ),
+                }
+                for row in candidates
+            ]
+        if rank_by_transfer:
+            estimated_usd, download_seconds = _transfer_estimate(
+                plan.assessment, reference_mbps, weight_megabits
+            )
+            receipt["transfer_ranking"] = {
+                "weights_bytes": weights_bytes,
+                "reference_mbps": str(reference_mbps),
+                "download_seconds_estimate": round(download_seconds),
+                "campaign_usd_estimate": str(round(estimated_usd, 6)),
+            }
         atomic_json(output, receipt)
         return receipt
 

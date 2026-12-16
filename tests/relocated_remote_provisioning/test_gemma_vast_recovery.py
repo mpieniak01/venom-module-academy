@@ -9,6 +9,9 @@ import pytest
 
 from venom_module_academy.services.remote_training.transport import TransportError
 from venom_module_academy.training.scripts.academy import (
+    gemma_vast_baseline as baseline,
+)
+from venom_module_academy.training.scripts.academy import (
     gemma_vast_campaign as campaign,
 )
 from venom_module_academy.training.scripts.academy import (
@@ -228,6 +231,22 @@ def test_recover_controller_with_shortened_deadline_then_cleanup(tmp_path, monke
         assert 0 < host.work_remaining() <= 140
         events.append("train")
         (tmp_path / "train.zip").write_bytes(b"zip")
+        campaign.atomic_json(
+            tmp_path / "train-intent.json", dict(run_id="run", stage="train", attempt=2)
+        )
+        campaign.atomic_json(
+            tmp_path / "train-verified.json",
+            dict(
+                archive=campaign.sha256(tmp_path / "train.zip"),
+                receipt={"step": 7},
+                result=dict(
+                    run_id="run",
+                    supervisor=dict(attempt=2),
+                    complete=True,
+                    status="succeeded",
+                ),
+            ),
+        )
         return 2, {"step": 7}
 
     def collect(*_a):
@@ -484,6 +503,18 @@ def test_failed_transport_until_deadline_releases_and_never_reviews(
     with pytest.raises(RuntimeError, match="remote_evidence_incomplete"):
         campaign.run(cfg, tmp_path, False)
     rental.acquire.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["smoke", "train", "generation"])
+def test_explicit_cleanup_preserves_unconfirmed_work(tmp_path, monkeypatch, stage):
+    rental = _rental(monkeypatch)
+    _owned(tmp_path, rental, 490)
+    rental._receipt.return_value = {"instance_id": 123, "commit": "abc"}
+    campaign.atomic_json(tmp_path / (stage + "-intent.json"), {})
+    with pytest.raises(ValueError, match="preservation_required"):
+        campaign.watchdog(tmp_path, cleanup_only=True)
+    assert not (tmp_path / "release-intent.json").exists()
+    rental.cleanup.assert_not_called()
 
 
 def test_explicit_cleanup_never_enters_worker(tmp_path, monkeypatch):
@@ -995,3 +1026,204 @@ def test_recover_pinned_dialogues_after_last_snapshot(
         assert campaign._generation_reply(host, job, tmp_path) == data
         assert host.generate.call_args.args[0]["recover_only"] is True
     never_acquire.assert_not_called()
+
+
+def test_candidate_only_recovery_without_repeating_base(tmp_path):
+    cfg = dict(
+        system="pl",
+        context=2048,
+        max_new_tokens=128,
+        seed=5,
+        academy_module=True,
+        program_arm="candidate",
+    )
+    job = campaign._dev_request(
+        cfg, {"run_id": "second"}, [{"turns": ["Q"]}], {}, {}, 2
+    )
+    assert generator._requested_arms(job) == ("candidate",)
+    digest = generator.fingerprint(job)
+    data = {
+        "runtime": {},
+        "candidate": [[{"user": "Q", "answer": "A", "cutoff": False}]],
+    }
+    generator._snapshot(tmp_path, digest, data)
+    result = generator._recover_parts(
+        tmp_path, digest, job["questions"], generator._requested_arms(job)
+    )
+    assert result["complete"] and result["data"] == data
+    assert generator._requested_arms({}) == ("base", "candidate")
+
+
+def test_academy_worker_stop_reserves_time_and_blocks_start(tmp_path, monkeypatch):
+    host = campaign.Host(
+        ["ssh", "vm"],
+        {"python": "/venv/python", "repo": "/repo", "root": "/jobs"},
+        1000,
+        90,
+    )
+    monkeypatch.setattr(campaign.time, "monotonic", lambda: 660)
+    host.stop_path = tmp_path / "stop.json"
+    ssh = Mock(return_value=(0, b'{"ok":true,"result":{}}'))
+    monkeypatch.setattr(campaign, "execute_ssh", ssh)
+    host.request("status", {"run_id": "second"})
+    assert (
+        "venom_module_academy.services.remote_training.remote"
+        in ssh.call_args.args[0][-1]
+    )
+    host.stop_path.touch()
+    with pytest.raises(TimeoutError):
+        host.request("start", {"run_id": "second", "stage": "train"})
+    assert host.remaining() == 90
+    ssh.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [{"attempt": 1}, {"receipt": {}}, {"candidate_only": True}, {"base_only": False}],
+)
+def test_baseline_cannot_use_adapter(invalid):
+    with pytest.raises(ValueError, match="invalid_baseline"):
+        generator._requested_arms({"base_only": True, **invalid})
+
+
+@pytest.mark.parametrize("errors", [0, 1, 2])
+def test_baseline_measurement_and_recovery(tmp_path, monkeypatch, errors):
+    from venom_module_academy.services.training_experiments import (
+        gemma_vast_probe as probe,
+    )
+
+    tmp_path = tmp_path / "probe"
+    tmp_path.mkdir()
+    cases = [
+        dict(
+            id=f"case{i}",
+            family_id=f"family-{i}",
+            turns=[str(i), "edit", "done"],
+            expected=["a", "b", "c"],
+        )
+        for i in range(8)
+    ]
+
+    def pin(name, value):
+        campaign._pin(tmp_path / name, value)
+        return campaign.sha256(tmp_path / name)
+
+    weights = dict(
+        model=campaign.MODEL,
+        revision=campaign.REVISION,
+        files=dict.fromkeys(campaign.panel._WEIGHTS, {}),
+    )
+    manifest = dict(
+        program="nf4_edit_probe_v1",
+        id="probe",
+        automatic_start=False,
+        baseline_training_gate_met=False,
+        system="pl",
+        seed=17,
+        context=1024,
+        max_new_tokens=160,
+        dev_sha256=pin("dev.json", cases),
+        weights_sha256=pin("weights.json", weights),
+        profile_sha256=pin(
+            "vast-profile.json",
+            dict(
+                name="academy",
+                cpu_arch="amd64",
+                image="test@sha256:" + "a" * 64,
+                duration_minutes=60,
+                template_hash="template",
+                mode="inspect",
+                template_configuration_sha256="d" * 64,
+                vm_required=True,
+                download_gb=1,
+                upload_gb=1,
+            ),
+        ),
+        decision="two_distinct_failed_finals_no_cutoff",
+        limits_microusd=dict(
+            hourly=800000,
+            lease=1000000,
+            vast_including_probe=2000000,
+            reviews=50000,
+            per_review=25000,
+        ),
+    )
+    pin("campaign.json", manifest)
+    digest = generator.fingerprint(manifest)
+    cfg = dict(
+        academy_module=True,
+        prepared_host={"instance_id": 1},
+        commit="abc",
+        max_cost_microusd=1000000,
+    )
+    owner = dict(run_id="probe", job_sha256=generator.fingerprint(cfg))
+    data = dict(
+        evaluator="pinned",
+        worker="pinned",
+        base=[
+            [
+                dict(user=q, answer=a, cutoff=False)
+                for q, a in zip(c["turns"], c["expected"], strict=True)
+            ]
+            for c in cases
+        ],
+    )
+    for rows in data["base"][:errors]:
+        rows[-1]["answer"] = "Extra"
+
+    def send(payload):
+        assert generator._requested_arms(payload) == ("base",)
+        assert "expected" not in json.dumps(payload)
+        payload.pop("recover_only")
+        return generator._envelope(generator.fingerprint(payload), data, complete=True)
+
+    host = Mock()
+    host.generate.side_effect = send
+    monkeypatch.setattr(campaign, "_owned_host", lambda *_: host)
+    monkeypatch.setattr(campaign, "pinned_source_checksum", lambda *_: "pinned")
+    for _ in range(2):
+        report = baseline.measure(None, cfg, owner, tmp_path, digest)
+        assert report["gap_confirmed"] is (errors >= 2)
+        assert report["passed_per_turn"] == [8, 8, 8 - errors]
+        assert not report["training_authorized"]
+    host.generate.assert_called_once()
+    policy = probe.policy_for(tmp_path, digest, "abc")
+    assignment = {"limit": policy["max_cost_microusd"]}
+    assert assignment["limit"] == 666666
+    bill = {"billing_status": "provisional", "billed_microusd": 500000}
+    with pytest.raises(ValueError, match="cleanup_pending"):
+        probe.report(tmp_path, digest, assignment, bill)
+    (tmp_path / "vast/probe").mkdir(parents=True)
+    pin("vast/probe/cleanup.json", {"state": "destroyed"})
+    assert probe.report(tmp_path, digest, assignment, bill)[
+        "pilot_arm_ceiling_microusd"
+    ] == (666667 if errors >= 2 else 0)
+    for charge in [
+        dict(bill, billing_status="partial"),
+        dict(bill, billed_microusd=666667),
+    ]:
+        with pytest.raises(ValueError, match="cost_unresolved"):
+            probe.report(tmp_path, digest, assignment, charge)
+    pin("prior-cost.json", {"reserved_microusd": 140000})
+    retry = probe.policy_for(tmp_path, digest, "abc")
+    assert retry["seconds"] == 38 * 60
+    assert retry["max_cost_microusd"] == 620000
+    assert (
+        probe.report(tmp_path, digest, {"limit": 620000}, bill)[
+            "reserved_probe_microusd"
+        ]
+        == 760000
+    )
+    with pytest.raises(ValueError):
+        probe.report(tmp_path, digest, assignment, bill)
+    data["base"][0][1]["cutoff"] = True
+    with pytest.raises(ValueError, match="truncated"):
+        baseline.score(cases, data)
+    data["base"].pop()
+    with pytest.raises(ValueError, match="incomplete"):
+        baseline.score(cases, data)
+    with pytest.raises(ValueError, match="manifest_changed"):
+        baseline.prepare(tmp_path, "wrong")
+    (tmp_path / "dev.json").write_text(json.dumps(cases[:-1]))
+    with pytest.raises(ValueError, match="inputs_invalid"):
+        baseline.prepare(tmp_path, digest)

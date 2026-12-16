@@ -64,11 +64,15 @@ class Host:
         self.host = host
         self.deadline = deadline
         self.collecting = False
+        self.stop_path = None
 
     def remaining(self):
         seconds = int(self.deadline - time.monotonic())
         if seconds <= 0:
             raise TimeoutError("vast_cleanup_reserve")
+        if self.stop_path is not None and self.stop_path.exists():
+            self.collecting = True
+            return min(seconds, self.collection_reserve)
         return seconds
 
     def work_remaining(self):
@@ -98,7 +102,9 @@ class Host:
             timeout = min(timeout, max(1, self.remaining() // 3))
         return decode_reply(
             *self.call(
-                "venom_core.services.remote_training.remote",
+                "venom_module_academy.services.remote_training.remote"
+                if self.stop_path is not None
+                else "venom_core.services.remote_training.remote",
                 ["--root", self.host["root"], action],
                 payload,
                 timeout,
@@ -109,7 +115,9 @@ class Host:
 
     def generate(self, payload):
         code, raw = self.call(
-            "scripts.academy.gemma_vast_generate",
+            "venom_module_academy.training.scripts.academy.gemma_vast_generate"
+            if self.stop_path is not None
+            else "scripts.academy.gemma_vast_generate",
             [self.host["root"]],
             payload,
             self.remaining() if payload["recover_only"] else self.work_remaining(),
@@ -298,6 +306,11 @@ def _generation_reply(host, payload, output):
 def _dev_request(cfg, manifest, cases, weights, receipt, attempt):
     return {
         **{k: cfg[k] for k in ("system", "context", "max_new_tokens", "seed")},
+        **(
+            {"candidate_only": True}
+            if cfg.get("academy_module") and cfg.get("program_arm") == "candidate"
+            else {}
+        ),
         "questions": [case["turns"] for case in cases],
         "weights": weights,
         "receipt": receipt,
@@ -327,7 +340,9 @@ def collect_dev(host, manifest, attempt, receipt, cfg, output):
         cfg["commit"], "venom_core/services/gemma4_operator/training_worker.py"
     ):
         raise ValueError("generation_code_mismatch")
-    for arm in ("base", "candidate"):
+    for arm in (
+        ("candidate",) if request.get("candidate_only") else ("base", "candidate")
+    ):
         folder = output / arm
         folder.mkdir(mode=0o700, exist_ok=True)
         meta = {"profile": profile, "arm": arm}
@@ -452,11 +467,83 @@ def refresh_billing(output, *, force=True):
         _refresh_cost(VastTextRental.from_settings(), binding, output, force=force)
 
 
+def _check_preserved(folder):
+    for attempt, stage in enumerate(("smoke", "train"), 1):
+        if not any(
+            (folder / (stage + suffix)).exists()
+            for suffix in (
+                "-intent.json",
+                "-start.json",
+                "-status.json",
+                "-verified.json",
+                "-incomplete.json",
+                ".zip",
+            )
+        ):
+            continue
+        intent = panel.read(folder / (stage + "-intent.json"))
+        proof = panel.read(folder / (stage + "-verified.json"))
+        result = proof["result"]
+        if not (
+            intent["stage"] == stage
+            and intent["attempt"] == result["supervisor"]["attempt"] == attempt
+            and intent["run_id"] == result["run_id"]
+            and result["complete"] is True
+            and result["status"] == "succeeded"
+            and proof["receipt"]
+            and proof["archive"] == sha256(folder / (stage + ".zip"))
+        ):
+            raise ValueError("archive_not_secured")
+    if any(
+        (folder / ("generation-" + kind + ".json")).exists()
+        for kind in ("intent", "partial", "reply")
+    ):
+        request = panel.read(folder / "generation-intent.json")
+        reply = panel.read(folder / "generation-reply.json")
+        if not (
+            reply["complete"] is True
+            and reply["request_sha256"] == request["request_sha256"]
+            and reply["sha256"] == panel.fingerprint(reply["data"])
+        ):
+            raise ValueError("generation_not_secured")
+    if (folder / "dev-collected.json").exists():
+        dev = panel.read(folder / "dev-collected.json")
+        if dev["archive"] != sha256(folder / "train.zip") or dev[
+            "generations"
+        ] != sha256(folder / "generations.json"):
+            raise ValueError("dev_not_secured")
+
+
+def seal_release(output, binding):
+    """Exclude active work and durably fence future starts before any DELETE."""
+    try:
+        with file_lock(output / "collect.lock", blocking=False):
+            folders = [output]
+            if output.parent.name == "vast":
+                folders.append(output.parent.parent / "measurement")
+                if output.name == "control":
+                    folders.append(output.parent / "candidate")
+            for folder in folders:
+                try:
+                    _check_preserved(folder)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    atomic_json(
+                        output / "preservation-pending.json",
+                        {
+                            "scope": folder.name,
+                            "action": "recover_and_verify_on_same_host",
+                        },
+                    )
+                    raise ValueError("campaign_gemma_preservation_required") from exc
+            _pin(output / "release-intent.json", binding)
+            (output / "preservation-pending.json").unlink(missing_ok=True)
+    except BlockingIOError as exc:
+        raise ValueError("campaign_gemma_collection_active") from exc
+
+
 def release(rental, binding, output):
-    # The independent timer can race the normal collector. Never take its
-    # campaign lock, serialize just the final cleanup and cost confirmation.
     with file_lock(output / "release.lock"):
-        _pin(output / "release-intent.json", binding)
+        seal_release(output, binding)
         if not _closed(output):
             _release_locked(rental, binding, output)
         _refresh_cost(rental, binding, output)
@@ -751,7 +838,7 @@ def _ownership(rental, cfg, binding, output):
         raise
 
 
-def _collect_owned(rental, cfg, owner, output):
+def _collect_owned(rental, cfg, owner, output, *, stop_path=None, supervisor=None):
     if (
         "deadline_unix" not in owner
         or (output / "release-intent.json").exists()
@@ -763,7 +850,28 @@ def _collect_owned(rental, cfg, owner, output):
     if manifest["run_id"] != owner["run_id"]:
         raise ValueError("run_changed")
     host = _owned_host(rental, cfg, owner)
-    attempt = _collect_remote(host, manifest, cfg, output)
+    if stop_path is not None:
+        host.stop_path = stop_path
+    if supervisor is None:
+        attempt = _collect_remote(host, manifest, cfg, output)
+    else:
+
+        def reconnect(_code):
+            nonlocal host
+            host = _owned_host(rental, cfg, owner)
+            host.stop_path = stop_path
+
+        arm = cfg["program_arm"]
+        attempt, receipt = supervisor.run(
+            arm + ".train",
+            lambda: train(host, manifest, Path(cfg["bundle"]), output),
+            repair=reconnect,
+        )
+        supervisor.run(
+            arm + ".dev",
+            lambda: collect_dev(host, manifest, attempt, receipt, cfg, output),
+            repair=reconnect,
+        )
     atomic_json(
         output / "dev-collected.json",
         {
@@ -809,7 +917,8 @@ def run(cfg, output, cleanup_only):
             refresh_billing(output, force=False)
     else:
         try:
-            _collect_owned(rental, cfg, owner, output)
+            with file_lock(output / "collect.lock", blocking=False):
+                _collect_owned(rental, cfg, owner, output)
         finally:
             release(rental, binding, output)
     _finish_review(cfg, owner, output)
@@ -823,7 +932,7 @@ def _release_owner(output):
 
 
 def watchdog(output, *, cleanup_only=False):
-    """Independently enforce the hard deadline, even if the campaign lock is held."""
+    """Request cleanup at the deadline, subject to the same preservation gate."""
     owner = _release_owner(output)
     if not owner or _closed(output):
         return

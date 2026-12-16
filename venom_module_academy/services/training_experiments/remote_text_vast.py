@@ -144,26 +144,64 @@ def _qualify_over_ssh(prefix: list[str], host: dict[str, str]) -> dict:
     commit = shlex.quote(host["commit"])
     root = shlex.quote(host["root"])
     manifest = shlex.quote(host["sandbox_manifest"])
+    checker = (
+        "venom_module_academy.training.scripts.remote_training_host.check_sandbox"
+        if host.get("academy_module")
+        else "scripts.remote_training_host.check_sandbox"
+    )
     command = (
         f'cd -- {repo} && test "$(git rev-parse HEAD)" = {commit} && '
         'test -z "$(git status --porcelain --untracked-files=no)" && '
         f"test -x {python} && test -d {root} && "
-        f"exec {python} -m scripts.remote_training_host.check_sandbox --cases {manifest}"
+        f"exec {python} -m {checker} --cases {manifest}"
     )
+    # Reconnect only to the same pinned SSH destination. The checker uses
+    # a new disposable workspace each time and never loads the model.
+    for attempt in range(2 if host.get("academy_module") else 1):
+        try:
+            result = subprocess.run(
+                [*prefix, command],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=150,
+            )
+        except subprocess.TimeoutExpired:
+            if host.get("academy_module") and not attempt:
+                continue
+            raise VastError(_SANDBOX_UNQUALIFIED_ERROR + ".timeout") from None
+        except (OSError, subprocess.SubprocessError):
+            raise VastError(_SANDBOX_UNQUALIFIED_ERROR + ".transport") from None
+        if result.returncode == 255 and host.get("academy_module") and not attempt:
+            continue
+        break
     try:
-        result = subprocess.run(
-            [*prefix, command],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=True,
-            timeout=150,
-        )
         value = json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise VastError(_SANDBOX_UNQUALIFIED_ERROR) from None
+    except ValueError:
+        reason = (
+            "ssh"
+            if result.returncode == 255
+            else "launcher"
+            if result.returncode
+            else "json"
+        )
+        raise VastError(_SANDBOX_UNQUALIFIED_ERROR + "." + reason) from None
     if not isinstance(value, dict):
         raise VastError(_SANDBOX_UNQUALIFIED_ERROR)
+    if result.returncode:
+        stage = value.get("stage")
+        if stage not in (
+            "readonly",
+            "writable",
+            "cleanup",
+            "docker_run",
+            "docker_exec",
+            "docker_ps",
+            "docker_rm",
+        ):
+            stage = "check"
+        raise VastError(_SANDBOX_UNQUALIFIED_ERROR + "." + stage)
     _assert_checks(value)
     return value
 
@@ -321,6 +359,7 @@ class VastTextRental:
         root: str,
         commit: str,
         sandbox_manifest: str,
+        academy_module: bool = False,
     ) -> dict:
         """Operator entry point after bootstrap and pinning the SSH host key."""
         ensure_data_mutation_allowed("academy_text_vast_qualify")
@@ -343,7 +382,10 @@ class VastTextRental:
         with self._service() as service:
             record = service.reconcile(plan_id)
         self._verify_running(plan, record)
-        checks = _qualify_over_ssh(ssh_args(plan, record.instance), host)
+        checks = _qualify_over_ssh(
+            ssh_args(plan, record.instance),
+            {**host, "academy_module": True} if academy_module else host,
+        )
         receipt = {
             "schema_version": 1,
             "campaign_id": campaign_id,
@@ -590,6 +632,9 @@ class VastTextRental:
             "billed_microusd": None,
             "billing_status": "unavailable",
         }
+        if closed is not None and record.submitted_at < closed <= checked_at:
+            result["lease_start"] = record.submitted_at.timestamp()
+            result["lease_end"] = closed.timestamp()
         try:
             with self._service() as service:
                 costs = billing.costs(

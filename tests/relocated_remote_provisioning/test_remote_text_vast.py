@@ -563,3 +563,50 @@ def test_owned_watchdog_keeps_pin_when_qualification_disappears(
     campaign.watchdog(tmp_path, cleanup_only=True)
     assert provider.requests.count(("destroy", 42)) == 1
     assert campaign.panel.read(tmp_path / "cleanup.json")["state"] == "destroyed"
+
+
+@pytest.mark.parametrize("first", [255, "timeout"])
+def test_academy_recovers_ssh_same_host(monkeypatch, first):
+    import json
+    import subprocess
+
+    calls = []
+
+    def invoke(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            if first == "timeout":
+                raise subprocess.TimeoutExpired(argv, 150)
+            return subprocess.CompletedProcess(argv, 255, b"")
+        return subprocess.CompletedProcess(argv, 0, json.dumps(SANDBOX).encode())
+
+    monkeypatch.setattr(subprocess, "run", invoke)
+    assert (
+        rental._qualify_over_ssh(["ssh", "host"], dict(HOST, academy_module=True))
+        == SANDBOX
+    )
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize(
+    "stage,expected",
+    [
+        ("docker_run", "docker_run"),
+        ("readonly", "readonly"),
+        ("private diagnostic", "check"),
+    ],
+)
+def test_academy_qualification_redacts_and_rejects(monkeypatch, stage, expected):
+    import json
+    import subprocess
+
+    invoke = Mock(
+        return_value=subprocess.CompletedProcess(
+            [], 1, json.dumps(dict(SANDBOX, stage=stage)).encode()
+        )
+    )
+    monkeypatch.setattr(subprocess, "run", invoke)
+    with pytest.raises(VastError) as error:
+        rental._qualify_over_ssh(["ssh", "host"], dict(HOST, academy_module=True))
+    assert error.value.code == "vast.text_sandbox_unqualified." + expected
+    invoke.assert_called_once()
