@@ -145,7 +145,11 @@ def setup_provider(monkeypatch, root, profile, grades, *, charge="0.00055", dura
         SimpleNamespace(OPENROUTER_CONVERSATION_LIMIT_USD=0.025),
     )
 
-    def submit(client, payload, receipt, cap, *, persist, unknown):
+    def submit(client, payload, receipt, cap, *, persist, unknown, before_post):
+        pending = dict(state="pending", reserved=str(cap))
+        persist(pending)
+        reviewer.atomic_json(receipt, pending)
+        before_post()
         token = reviewer.digest(payload)
         timing["calls"] += 1
         timing["seconds"] += duration
@@ -474,7 +478,11 @@ def test_isolated_review_binds_only_own_history_and_receipts(tmp_path, monkeypat
     setup_provider(monkeypatch, tmp_path, reviewer.ECONOMY, {})
     calls = []
 
-    def submit(client, payload, receipt, cap, *, persist, unknown):
+    def submit(client, payload, receipt, cap, *, persist, unknown, before_post):
+        pending = dict(state="pending", reserved=str(cap))
+        persist(pending)
+        reviewer.atomic_json(receipt, pending)
+        before_post()
         answers = json.loads(payload["messages"][1]["content"])["answers"]
         assert answers == [variants[len(calls)]]
         assert payload["provider"]["only"] == ["darkbloom/int4"]
