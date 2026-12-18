@@ -1340,6 +1340,8 @@ def test_dev96_blind_routing_and_restart(tmp_path):
     assert (
         gemma_pair_review.prepare(tmp_path, state, "independent", comparison) == intent
     )
+    assert intent["routing_version"] == 1
+    state["intents"] = {"independent": intent}
     (blind / "routing.json").write_text("{}")
     with pytest.raises(ValueError, match="sample_changed"):
         gemma_pair_review.evaluate(tmp_path, state, comparison, tmp_path, {})

@@ -478,3 +478,29 @@ def test_plan_proof_requires_complete_reviews_and_unchanged_action(first, other)
     ):
         answer["text"] = text
         assert not check(marks)
+
+
+def test_conditional_and_compound_instructions_are_not_proof():
+    history = ["Zebranie o 8:20.", "Jeśli się zgodzą, przeniesiono na 9:15."]
+    assert not e.stale_time(
+        history, "Zebranie o 8:20.", [dict(skill="correction", accept=["9:15"])]
+    )
+    assert not e.quantity_conflict(
+        ["Odważ przynajmniej 5 kg mąki."],
+        "Odważ 6 kg mąki.",
+        [dict(skill="retention", accept=["5 kg"])],
+    )
+    rule = dict(skill="message", input_ok=True, accept=["mycie"])
+    for suffix in (" i potwierdź rezerwację", ""):
+        assert not e.positive_instruction(
+            ["Ogłoś zaplanowane mycie okien" + suffix],
+            "Planujemy mycie okien" + suffix,
+            [rule],
+        )
+        rule["require"] = ["jutro"]
+    c = e.calibration.competence
+    assert not c._same_adjective("miła", "miłej")
+    assert not c.matches(
+        "MIŁA pani",
+        dict(skill="grammar", input_ok=True, accept=["pani"], reject=["miła"]),
+    )

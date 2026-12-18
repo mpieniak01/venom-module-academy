@@ -24,7 +24,7 @@ from .retention import read_object
 REVIEWS = ("review", "independent")
 
 
-def policy(source: dict, cases: list[dict]) -> dict:
+def policy(source: dict, cases: list[dict], rubric: str = "") -> dict:
     other = reviewer.Reviewer.model_validate(source["independent_reviewer"])
     if (
         not all(other.model_dump().values())
@@ -37,7 +37,9 @@ def policy(source: dict, cases: list[dict]) -> dict:
     if not isinstance(sample, list) or not sample or not set(sample) <= families:
         raise ValueError("campaign_gemma_sample_invalid")
     selective = source.get("selective_review", False)
-    if type(selective) is not bool:
+    if type(selective) is not bool or (
+        selective and not rubric.startswith(reviewer.ISOLATED)
+    ):
         raise ValueError("campaign_gemma_selection_invalid")
     return {
         **({"selective_review": True} if selective else {}),
@@ -424,6 +426,30 @@ def run(
     return recover(intent, directory)
 
 
+def reconcile_interrupted(intent, directory):
+    """Account for dispatched requests without issuing or grading missing ones."""
+    name = intent["name"]
+    target = directory / name
+    target.mkdir(mode=0o700, exist_ok=True)
+    payer = reviewer.digest(str(target))
+    total = Decimal(0)
+    with reviewer.file_lock(target / "worker.lock"):
+        for marker in target.glob("*.ledger"):
+            row = reviewer._saved_reservation(
+                target, marker.stem, payer, legacy_pending=False
+            )
+            if row is None and read_object(marker).get("phase") == "preparing":
+                continue
+            if not row or row.get("state") != "received" or not row.get("id"):
+                return None
+            total += reviewer._money(row["cost"])
+    return dict(
+        operation_id=intent["operation_id"],
+        resource_id=name,
+        cost_microusd=_micro(str(total)),
+    )
+
+
 def recover(intent: dict, directory: Path) -> dict:
     """Read-only reconciliation after a lost reply. Never issue another request."""
     name = intent["name"]
@@ -486,7 +512,10 @@ def prepare(
         atomic_json(directory / "blind/independent.json", packet)
     return {
         **(
-            {"review_workers": 4}
+            {
+                "review_workers": 4,
+                **({"routing_version": 1} if name == "independent" else {}),
+            }
             if plan.get("competence", {}).get("target") == dev96.TARGET
             else {}
         ),
@@ -593,7 +622,9 @@ def dispute_report(packet, routing, mapping, comparison, independent):
         disputed=len(disputes),
         supported=len(disputes & findings.keys()),
         pending=len(disputes - findings.keys()),
-        shared_critical=len(findings.keys() - disputes),
+        shared_critical=sum(
+            findings[key].verdict == ("0", True) for key in findings.keys() - disputes
+        ),
         findings=[
             dict(
                 case_id=cid,
@@ -740,7 +771,14 @@ def evaluate(
 ) -> dict:
     primary = _packet(directory, "review")
     packet = _packet(directory, "independent")
-    expected, routing = _selection(directory, state["plan"], primary, comparison)
+    intent = state["intents"]["independent"]
+    if "routing_version" not in intent and "review_workers" not in intent:
+        expected = sample(primary, comparison, state["plan"]["audit_families"])
+        routing = None
+    elif intent.get("routing_version", 1) == 1:
+        expected, routing = _selection(directory, state["plan"], primary, comparison)
+    else:
+        raise ValueError("campaign_gemma_sample_changed")
     if packet != expected or (
         routing is not None and read_object(directory / "blind/routing.json") != routing
     ):
@@ -791,6 +829,14 @@ def evaluate(
             result["arbitration"] = report
             if "process_sha256" in state["plan"]:
                 routing = apply_findings(result, comparison, routing, mapping)
+        record_impact(
+            result,
+            routing,
+            mapping,
+            comparison,
+            independent,
+        )
+        if "review_turns" in original_routing:
             if (
                 report["shared_critical"]
                 and not report.get("applied")
@@ -801,13 +847,6 @@ def evaluate(
                     next_step="keep_parent",
                     reasons=["critical_review_required"],
                 )
-        record_impact(
-            result,
-            routing,
-            mapping,
-            comparison,
-            independent,
-        )
         if routing is not original_routing:
             result["routing"] = original_routing
             result["blocker_impact"]["routing_sha256"] = compare.fingerprint(

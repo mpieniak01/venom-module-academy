@@ -20,7 +20,8 @@ def mini_repair(case, row, payload):
     if (
         not isinstance(row, dict)
         or row.get("state") != "received"
-        or not row.get("id")
+        or not isinstance(row.get("id"), str)
+        or not row["id"].strip()
         or row.get("provider") != r.ARCHIVE_MINI.provider
         or row.get("model") != r.ARCHIVE_MINI.model
         or r._money(row.get("cost")) > r.reserve(payload)
@@ -390,7 +391,9 @@ def qualify(
         or policy["independent_reviewer"] != r.ARCHIVE_MINI.model_dump()
     ):
         raise ValueError("process_policy_changed")
-    target = (campaign / "rubric.md").read_text()
+    target = (campaign / "rubric.md").read_bytes()
+    if not target.startswith(r.ISOLATED.encode()):
+        raise ValueError("process_policy_changed")
     dev, dev_hash = review.compare.read_panel(campaign / "dev.json")
     probe, probe_hash = review.compare.read_panel(campaign / "nf4/dev.json")
     review.dev96.validate(dev)
@@ -406,14 +409,15 @@ def qualify(
         if not review.dev96.disjoint(seen, panel):
             raise ValueError("process_overlap")
         seen += panel
-        rubric = rubric_path.read_text()
-        rubric_hash = sha256(rubric.encode()).hexdigest()
+        raw = rubric_path.read_bytes()
+        rubric = raw.decode()
+        rubric_hash = sha256(raw).hexdigest()
         packet = read(folder / "reviewer.json")
         trace = {}
         arms, missing, selected, routing = _route(
             packet, panel, digest, rubric, primary, trace
         )
-        second, absent = _second(selected, routing, target, independent, trace)
+        second, absent = _second(selected, routing, target.decode(), independent, trace)
         abstained = set()
         if simulate_source:
             second, abstained = _stub(selected, routing)
@@ -436,7 +440,7 @@ def qualify(
         counts = _score(
             reference, arms, missing, routing, second, decisions, abstained=abstained
         )
-        if rubric == target:
+        if raw == target:
             receipt_ids.extend(item[1] for item in trace.values())
         reports.append(
             dict(
@@ -458,7 +462,7 @@ def qualify(
                 ),
                 panel_sha256=digest,
                 rubric_sha256=rubric_hash,
-                current=rubric == target,
+                current=raw == target,
                 before=dict(before),
                 source_only=dict(source),
                 metrics=dict(counts),
@@ -490,7 +494,7 @@ def qualify(
         simulated=simulate_source,
         panels=reports,
         campaign_sha256=sha256((campaign / "campaign.json").read_bytes()).hexdigest(),
-        rubric_sha256=sha256(target.encode()).hexdigest(),
+        rubric_sha256=sha256(target).hexdigest(),
         dev_sha256=dev_hash,
         probe_sha256=probe_hash,
         reviewer_ids=[

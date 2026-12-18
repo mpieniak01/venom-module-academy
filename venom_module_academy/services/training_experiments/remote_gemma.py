@@ -159,7 +159,7 @@ def _pins(root: Path, source: dict) -> dict:
         extra["competence"] = policy
     return {
         **extra,
-        **reviews.policy(source, cases),
+        **reviews.policy(source, cases, (root / "rubric.md").read_text()),
         "pair_sha256": file_fingerprint(root / "pair.json"),
         "parent": pair["parent"],
         "panel_sha256": panel,
@@ -465,7 +465,11 @@ def _operation(
             and clock() < intent["deadline_at"]
             and not (directory / name / "review.json").exists()
         ):
-            check(directory, state)
+            try:
+                check(directory, state)
+            except OSError:
+                state["error"] = "campaign_gemma_review_plan_unreadable"
+                return
             reply = reviews.run(
                 intent,
                 directory,
@@ -473,6 +477,15 @@ def _operation(
                 cache_root=provider.review_cache,
                 clock=clock,
             )
+        elif (
+            intent.get("review_workers", 1) > 1
+            and not (directory / name / "review.json").exists()
+        ):
+            try:
+                reply = reviews.reconcile_interrupted(intent, directory)
+            except OSError:
+                state["error"] = "campaign_gemma_receipt_pending"
+                return
         else:
             reply = reviews.recover(intent, directory)
     else:

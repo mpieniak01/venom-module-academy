@@ -365,3 +365,23 @@ def test_adaptive_offer(tmp_path, monkeypatch):
     assert not result["automatic_start"]
     assert job.prepare(directory, "resume")["plan_sha256"] == result["plan_sha256"]
     assert job.sha(root / "campaign.json") == frozen
+
+
+def test_limit_and_worker_pause(tmp_path, review_stub, monkeypatch):
+    directory, root = source(tmp_path)
+    cache, archives = populate(root)
+    break_one(cache, archives)
+    monkeypatch.setattr(r.runtime.SETTINGS, "OPENROUTER_CONVERSATION_LIMIT_USD", 0)
+    state = job.prepare(directory)
+    assert "provider_conversation" in state["blockers"]
+    assert "review_plan_sha256" not in state
+    monkeypatch.setattr(r.runtime.SETTINGS, "OPENROUTER_CONVERSATION_LIMIT_USD", 1)
+    grant = job.prepare(directory)["review_plan_sha256"]
+
+    def pause(*args, **kwargs):
+        raise job.Paused
+
+    monkeypatch.setattr(r, "run", pause)
+    assert job.prepare(directory, "resume", grant=grant)["stage"] == "paused"
+    assert job.prepare(directory, "status")["stage"] == "paused"
+    assert not review_stub.calls

@@ -336,7 +336,7 @@ def replay(pack: Path, cards: Path, prepared: Path, archives: list[Path]) -> dic
                     if row is None:
                         continue
                     checked, _ = reviewer._checked_grade(request_case, row, cap)
-                except ValueError as error:
+                except (OSError, ValueError) as error:
                     job["invalid_sources"].append(
                         {
                             "path": str(path),

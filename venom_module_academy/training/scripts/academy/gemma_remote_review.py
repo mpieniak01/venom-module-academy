@@ -523,7 +523,9 @@ def check_review_credit(reserve_microusd, cache_root):
             raise ValueError("campaign_gemma_review_credit_floor")
 
 
-def fetch(client, payload, receipt, cap, *, persist=None, unknown=Decimal(0)):
+def fetch(
+    client, payload, receipt, cap, *, persist=None, unknown=Decimal(0), before_post=None
+):
     policy = runtime.SETTINGS
     key = (
         client.get("https://openrouter.ai/api/v1/key").raise_for_status().json()["data"]
@@ -546,6 +548,8 @@ def fetch(client, payload, receipt, cap, *, persist=None, unknown=Decimal(0)):
 
     # Fail closed on ambiguous network outcomes. Never re-send this request silently.
     save({"state": "pending", "reserved": str(cap)})
+    if before_post:
+        before_post()
     response = client.post(runtime.ENDPOINT, json=payload).raise_for_status().json()
     cost = _money(response["usage"]["cost"])
     choices = response.get("choices")
@@ -686,6 +690,22 @@ def mini_forecast(caps, spent, budget):
     )
 
 
+def _before_post(root, token, payer, ledger, cache, path, before_request):
+    marker = _reservation_origin(root, token)
+    atomic_json(marker, {"key": ledger.root.name, "phase": "dispatch"})
+    if before_request:
+        try:
+            before_request()
+        except Exception:
+            # No POST occurred. Both cache and ledger locks are held.
+            path.unlink()
+            if cache is not None:
+                cache._path(token, payer).unlink()
+            ledger._path(token, payer).unlink()
+            marker.unlink()
+            raise
+
+
 def _parallel_fill(
     stack,
     root,
@@ -722,7 +742,8 @@ def _parallel_fill(
                 row = saved
                 cache.write(token, payer, row)
         if row is None:
-            if _reservation_origin(root, token).exists():
+            marker = _read_optional(_reservation_origin(root, token))
+            if marker is not None and marker.get("phase") != "preparing":
                 raise ValueError("reconcile_receipt")
             missing[token] = (case, payload, path, cap)
         else:
@@ -759,20 +780,38 @@ def _parallel_fill(
             if row["state"] == "pending":
                 if before_request:
                     before_request()
-                atomic_json(_reservation_origin(root, token), {"key": ledger.root.name})
+                atomic_json(
+                    _reservation_origin(root, token),
+                    {"key": ledger.root.name, "phase": "preparing"},
+                )
             ledger.write(token, payer, row)
             cache.write(token, payer, row)
 
         if before_request:
             before_request()
-        row = fetch(client, payload, path, cap, persist=persist, unknown=unknown)
+
+        row = fetch(
+            client,
+            payload,
+            path,
+            cap,
+            persist=persist,
+            unknown=unknown,
+            before_post=lambda: _before_post(
+                root, token, payer, ledger, cache, path, before_request
+            ),
+        )
         return _checked_grade(case, row, cap, profile=profile)[1]
 
     active = {}
     reserved = Decimal(0)
+    deferred = {}
+    retried = set()
     while missing or active:
         ready = {}
         for token, job in missing.items():
+            if deferred:
+                break
             if (
                 len(active) + len(ready) == workers
                 or spent + reserved + job[-1] > budget
@@ -783,14 +822,30 @@ def _parallel_fill(
         exposure = sum(pending.values(), Decimal(0)) + reserved
         for token, job in ready.items():
             del missing[token]
-            active[pool.submit(submit, token, job, exposure - job[-1])] = job[-1]
+            active[pool.submit(submit, token, job, exposure - job[-1])] = (token, job)
         if not active:
             raise ValueError("job_budget")
         completed, _ = wait(active, return_when=FIRST_COMPLETED)
         for future in completed:
-            spent += future.result()
-            reserved -= active.pop(future)
-        remaining = len(missing) + len(active)
+            token, job = active.pop(future)
+            reserved -= job[-1]
+            try:
+                spent += future.result()
+            except ValueError as exc:
+                if (
+                    str(exc) != "openrouter_budget"
+                    or token in retried
+                    or _reservation_origin(root, token).exists()
+                ):
+                    raise
+                # A sibling may have settled between reservation and provider GET.
+                # Drain the wave, then retry only the unsubmitted budget checks.
+                deferred[token] = job
+                retried.add(token)
+        if deferred and not active:
+            missing = {**deferred, **missing}
+            deferred.clear()
+        remaining = len(missing) + len(active) + len(deferred)
         atomic_json(
             root / "progress.json",
             {
@@ -819,6 +874,12 @@ def run(
     verified receipt from a different campaign costs this campaign nothing.
     Legacy receipts can seed the ledger by resuming their original job.
     """
+    if (
+        type(workers) is not int
+        or not 1 <= workers <= 4
+        or (workers > 1 and cache_root is None)
+    ):
+        raise ValueError("invalid_review_workers")
     cases = packet if isinstance(packet, list) else packet["cases"]
     if not cases or len({c["id"] for c in cases}) != len(cases):
         raise ValueError("invalid_packet")
@@ -853,12 +914,6 @@ def run(
             payer,
             profile=profile,
         )
-        if (
-            type(workers) is not int
-            or not 1 <= workers <= 4
-            or (workers > 1 and cache is None)
-        ):
-            raise ValueError("invalid_review_workers")
         if workers > 1:
             _parallel_fill(
                 stack,
@@ -880,7 +935,8 @@ def run(
         def settle(token, row):
             if row["state"] == "pending":
                 atomic_json(
-                    _reservation_origin(root, token), {"key": reservations.root.name}
+                    _reservation_origin(root, token),
+                    {"key": reservations.root.name, "phase": "preparing"},
                 )
             reservations.write(token, payer, row)
             if cache is not None:
@@ -938,6 +994,15 @@ def run(
                         cap,
                         persist=lambda value: settle(token, value),
                         unknown=_unknown_reserved(pending_budget, token),
+                        before_post=lambda: _before_post(
+                            root,
+                            token,
+                            payer,
+                            reservations,
+                            cache,
+                            receipt,
+                            before_request,
+                        ),
                     )
                 elif cache is not None:
                     cache.write(token, payer, row)

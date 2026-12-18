@@ -326,6 +326,11 @@ def test_arbitrated_dev96_scores(shared):
     metrics = dev96.evaluate(
         panel, answers, policy, scored, probe=probe, adjudicated=report["applied"]
     )
+    c["criteria"][1].append(dict(skill="retention", input_ok=True, accept=["Zebranie"]))
+    multi = dev96.evaluate(
+        panel, answers, policy, scored, probe=probe, adjudicated=report["applied"]
+    )
+    assert multi["arms"]["candidate"]["skills"]["correction"]["passed"] == 23
     candidate = metrics["arms"]["candidate"]
     assert candidate["critical"] == 1
     assert candidate["skills"]["correction"]["passed"] == 23

@@ -276,6 +276,8 @@ def decide(
         campaign, result["review_cost_usd"] = _campaign(qualification, comparison)
         secondary = _secondary(campaign, marks, exact_turns=exact_turns)
         result["independent_review"] = secondary
+    except OSError:
+        return _verdict(result, "unresolved", "review_evidence_unreadable")
     except (KeyError, TypeError, ValueError) as exc:
         reason = (
             str(exc)

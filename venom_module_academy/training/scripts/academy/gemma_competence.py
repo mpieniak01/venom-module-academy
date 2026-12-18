@@ -53,7 +53,11 @@ def _same_adjective(expected, actual):
             # A plural nominative and a singular genitive can share the noun
             # surface form. Do not decide this contrast without case context.
             plural, genitive, feminine = endings[3], endings[4], endings[6]
-            if {ending, suffix} in ({plural, genitive}, {plural, feminine}):
+            if {ending, suffix} in (
+                {plural, genitive},
+                {plural, feminine},
+                {endings[1], feminine},
+            ):
                 return False
             return True
     return False
@@ -116,7 +120,10 @@ def matches(text, rule):
             )
         )
 
-    if any(map(contains, rule.get("reject", []))):
+    if any(
+        contains(x, ignore_case=rule["skill"] == "grammar")
+        for x in rule.get("reject", [])
+    ):
         return False
     accepted = any(
         contains(x, ignore_case=rule["skill"] == "grammar") for x in rule["accept"]

@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import threading
 import time
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -417,6 +418,9 @@ class VastExecutor:
             controller.reviews.reviewer.check_review_credit(
                 sum(pool["reserves"].values()), self.review_cache
             )
+        expiry = state["plan"].get("prepared_offer_expires_at")
+        if expiry and datetime.fromisoformat(expiry).timestamp() <= self.clock():
+            raise controller.NotSubmitted("campaign_gemma_offer_expired")
         return self._reserve(intent, directory, policy, output, 1)
 
     def _reserve(self, intent, directory, policy, output, count):
@@ -465,6 +469,15 @@ class VastExecutor:
                         intent["max_cost_microusd"],
                         count,
                     )
+                if count is not None:
+                    expiry = read_object(directory / "state.json")["plan"].get(
+                        "prepared_offer_expires_at"
+                    )
+                    if (
+                        expiry
+                        and datetime.fromisoformat(expiry).timestamp() <= self.clock()
+                    ):
+                        raise controller.NotSubmitted("campaign_gemma_offer_expired")
                 worker._pin(output / "assignment.json", assignment)
                 env.create(plan.plan_id)
         return self.reconcile(intent, directory)

@@ -91,6 +91,12 @@ def _recover_charges(home):
             if cached and cached.get("state") == "received":
                 continue
             saved = r._saved_reservation(batch, token, payer, legacy_pending=False)
+            if (
+                saved is None
+                and cached is None
+                and read(marker).get("phase") == "preparing"
+            ):
+                continue
             if saved is None or owner not in (None, payer):
                 raise ValueError("orphan_reservation")
             if saved != cached:
@@ -214,7 +220,7 @@ def _check_code(root, policy, source):
     weights = read(root / "weights.json")
     transfer = vast._transfer_budget(
         weights,
-        sum((root / arm / "input.zip").stat().st_size for arm in controller.ARMS),
+        sum((root / f"{arm}.zip").stat().st_size for arm in controller.ARMS),
         stage,
         vast.WorkloadProfile.model_validate(policy["profile"]),
     )
@@ -348,7 +354,7 @@ def seal(root, work, source):
     return pins["process_sha256"]
 
 
-def _select_market(root, policy, rows, credit, history):
+def _select_market(root, policy, rows, credit, history, source_hash):
     from ...training.scripts.academy import vast_quote as q
 
     original = economics.plan_pilot(root, policy["execution_estimates"])
@@ -418,8 +424,10 @@ def _select_market(root, policy, rows, credit, history):
     option = economics.campaign_option(root, proposal)
     if option["lease_margin_seconds"] < max(0, base["lease_margin_seconds"]):
         raise ValueError("lease_margin_reduced")
+    if sha(root / "campaign.json") != source_hash:
+        raise ValueError("offer_source_changed")
     return dict(
-        campaign_sha256=sha(root / "campaign.json"),
+        campaign_sha256=source_hash,
         proposed_vast=proposal,
         expires_at=(stamp + timedelta(minutes=10)).isoformat(),
         market=dict(
@@ -440,6 +448,9 @@ def _select_market(root, policy, rows, credit, history):
 def _refresh(root, directory, source):
     from ...training.scripts.academy import vast_quote as q
 
+    source_hash = sha(root / "campaign.json")
+    if read(root / "campaign.json") != source:
+        raise ValueError("offer_source_changed")
     _snapshot(root, source)
     policy = deepcopy(source["vast"])
     policy["max_cost_microusd"] = forecast(root, source)["review_pool"][
@@ -455,7 +466,7 @@ def _refresh(root, directory, source):
         if credit is None:
             raise ValueError("vast_credit_unavailable")
         rows = q.eligible_offers(env.search(profile), profile)
-    return _select_market(root, policy, rows, credit, history)
+    return _select_market(root, policy, rows, credit, history, source_hash)
 
 
 def _snapshot(root, source, cached=None):
@@ -534,7 +545,8 @@ class Paused(Exception):
 def _evaluate(root, directory, home, state, grant):
     for filename in (*INPUTS, "control.zip", "candidate.zip", "staging"):
         operator_path(root / filename)
-    source = read(operator_path(root / "campaign.json"))
+    source_hash = sha(operator_path(root / "campaign.json"))
+    source = read(root / "campaign.json")
     if source["id"] != root.name or source.get("manual_plan_approval"):
         raise ValueError("campaign_identity")
     problems = state["blockers"]
@@ -556,6 +568,8 @@ def _evaluate(root, directory, home, state, grant):
             state[name] = check()
         except ERRORS as exc:
             problems.append(name + "_" + reason(exc))
+    if sha(root / "campaign.json") != source_hash:
+        raise ValueError("offer_source_changed")
     if not state.get("offer", {}).get("current"):
         problems.append("current_offer_needed")
     if info := state.get("economics"):
@@ -635,6 +649,9 @@ def _evaluate(root, directory, home, state, grant):
         problems.append(
             "primary_missing" if profile == r.PRIMARY else "secondary_missing"
         )
+        if cap > r._money(r.runtime.SETTINGS.OPENROUTER_CONVERSATION_LIMIT_USD):
+            problems.append("provider_conversation")
+            return "no_go"
         if possible and cap <= remaining and not cost["pending"]:
             state["review_plan_sha256"] = r.digest([revision, details, str(cap)])
             if grant is not None:
@@ -746,6 +763,9 @@ def prepare(directory, action="run", *, grant=None, refresh_vast=False):
             _step(home, state, "accepted")
             decision = _evaluate(root, directory, home, state, grant)
         except Paused:
+            if state.get("stage") != "paused":
+                state.pop("review_plan_sha256", None)
+                _save(home, state, "paused", "reconcile")
             return state
         except ERRORS as exc:
             state.pop("review_plan_sha256", None)

@@ -73,18 +73,28 @@ def evaluate(cases, generations, policy, grades, *, probe, adjudicated=()):
         full[arm] = set()
         critical = 0
         rejected = set()
-        rejected_turns = defaultdict(set)
+        rejected_turns = defaultdict(dict)
         for finding in adjudicated:
             if finding["arm"] == arm and finding["verdict"][0] == "0":
-                rejected_turns[finding["case_id"]].add(finding["turn"])
+                rejected_turns[finding["case_id"]][finding["turn"]] = finding.get(
+                    "reason"
+                )
         for c in cases:
             grade = grades[arm]["cases"][c["id"]]
             critical += len(grade["critical"])
-            for i in rejected_turns[c["id"]]:
+            for i, reason in rejected_turns[c["id"]].items():
                 skills = {rule["skill"] for rule in c["criteria"][i - 1]}
                 # A turn verdict cannot identify which of several skills failed.
                 if len(skills) == 1:
                     rejected.add((c["family_id"], i, next(iter(skills))))
+                elif (
+                    reason in {"superseded_time", "stale_time"}
+                    and "correction" in skills
+                ):
+                    rejected.add((c["family_id"], i, "correction"))
+                else:
+                    reasons.add("unresolved_attribution")
+                    rejected.update((c["family_id"], i, skill) for skill in skills)
             if grade.get("unresolved"):
                 reasons.add("unresolved_review")
             elif grade["pass"] == "111":

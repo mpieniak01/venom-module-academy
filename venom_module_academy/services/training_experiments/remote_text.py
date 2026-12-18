@@ -294,6 +294,8 @@ class RemoteTextService:
                     except (KeyError, TypeError, AttributeError) as exc:
                         raise ValueError("campaign_gemma_policy_invalid") from exc
                 started = self.clock()
+                if expiry and datetime.fromisoformat(expiry).timestamp() <= started:
+                    raise ValueError("campaign_gemma_offer_expired")
                 state.update(
                     status="queued",
                     started_at=started,

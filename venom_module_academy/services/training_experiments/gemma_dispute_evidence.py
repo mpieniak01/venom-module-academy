@@ -38,6 +38,12 @@ def stale_time(history, text, rules):
         if len(found) != 1:
             return False
         match = found[0]
+        if re.search(
+            r"\b(?:nie|jeśli|jeżeli|gdyby|o ile|pod warunkiem|chyba że|w razie)\b",
+            message,
+            re.I,
+        ):
+            return False
         if CHANGE.search(message[: match.start()]):
             if new is not None:
                 return False
@@ -161,7 +167,7 @@ def quantity_conflict(history, text, rules):
     if any(
         len(re.findall(r"\d+(?:[.,]\d+)?", part)) != 1
         or re.search(
-            r"\b(?:najmniej|najwyżej|ponad|około|maksymalnie|minimalnie|do|od)\s+\d|[<>±≈]",
+            r"\b(?:przynajmniej|najmniej|najwyżej|ponad|około|maksymalnie|minimalnie|do|od)\s+\d|[<>±≈]",
             part,
             re.I,
         )
@@ -261,12 +267,17 @@ def positive_instruction(history, text, rules):
     if AMBIGUOUS.search(" ".join([source, *updates, answer])):
         return None
     accepted = [normalized(x) for x in rule.get("accept", []) if x.strip()]
-    if not accepted:
+    if not accepted or any(
+        not re.search(r"\b" + re.escape(normalized(value)) + r"\b", answer)
+        for value in rule.get("require", [])
+    ):
         return None
     plan = re.fullmatch(
         r"(?:ogłoś|zapowiedz|opisz) (?:za)?planowan[eyą] ([\w-]+(?: [\w-]+)+)", source
     )
     if plan and rule["skill"] == "message":
+        if re.search(r"\b(?:i|oraz|potem|następnie|też|także)\b", plan[1]):
+            return None
         if not any(re.search(r"\b" + re.escape(x) + r"\b", plan[1]) for x in accepted):
             return None
         details = []

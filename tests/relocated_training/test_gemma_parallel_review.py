@@ -533,7 +533,7 @@ def test_selective_dev96(tmp_path, stub, monkeypatch):
     r.atomic_json(blind / "reviewer.json", data)
     source = json.loads((pack / "campaign.json").read_text())
     plan = reviews.policy(
-        dict(source, selective_review=True, audit_families=audit), cases
+        dict(source, selective_review=True, audit_families=audit), cases, r.ISOLATED
     )
     plan.update(
         competence=dict(target=reviews.dev96.TARGET),
@@ -906,3 +906,66 @@ def test_dispute_report_blind_positions():
     second["arms"]["control"]["x"] = {"pass": "0", "critical": [1]}
     assert replay()["disputed"] == 2
     assert first["arms"]["base"]["cases"]["x"]["critical"] == [2]
+
+
+def test_validation_and_stop_before_post(tmp_path, stub):
+    data = packet(1)
+    with pytest.raises(ValueError, match="invalid_review_workers"):
+        r.run(data, r.ISOLATED, tmp_path / "review", "0.025", workers=0)
+    assert not (tmp_path / "review/manifest.json").exists()
+
+    def stop():
+        if list((tmp_path / "review").glob("*.ledger")):
+            raise ValueError("stop")
+
+    with pytest.raises(ValueError, match="stop"):
+        run(tmp_path, data, before_request=stop)
+    assert not stub.calls
+    run(tmp_path, data)
+    assert len(stub.calls) == 1
+    intent = dict(name="review", operation_id="d" * 64)
+    assert reviews.reconcile_interrupted(intent, tmp_path)["cost_microusd"] == 187
+    assert len(stub.calls) == 1
+
+
+def test_budget_refresh_only_before_dispatch(tmp_path, stub, monkeypatch):
+    original = r.fetch
+    blocked = []
+
+    def delayed(client, payload, *args, **kwargs):
+        if not blocked:
+            blocked.append(r.digest(payload))
+            raise ValueError("openrouter_budget")
+        return original(client, payload, *args, **kwargs)
+
+    monkeypatch.setattr(r, "fetch", delayed)
+    run(tmp_path, packet(2))
+    assert len(set(stub.calls)) == len(stub.calls) == 2
+    assert blocked[0] == stub.calls[-1]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_pre_reservation_crash_can_resume(tmp_path, stub, monkeypatch, workers):
+    original = r.ReviewCache.write
+    data = packet(1)
+
+    def crash(*args):
+        raise RuntimeError("before ledger write")
+
+    def resume():
+        r.run(
+            data,
+            r.ISOLATED,
+            tmp_path / "review",
+            "0.025",
+            workers=workers,
+            cache_root=tmp_path / "cache",
+        )
+
+    monkeypatch.setattr(r.ReviewCache, "write", crash)
+    with pytest.raises(RuntimeError, match="before ledger write"):
+        resume()
+    assert not stub.calls
+    monkeypatch.setattr(r.ReviewCache, "write", original)
+    resume()
+    assert len(stub.calls) == 1
