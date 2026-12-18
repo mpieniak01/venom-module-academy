@@ -59,7 +59,7 @@ def disjoint(left, right):
     )
 
 
-def evaluate(cases, generations, policy, grades, *, probe):
+def evaluate(cases, generations, policy, grades, *, probe, adjudicated=()):
     validate(cases)
     coverage = {c["family_id"]: c for c in cases}
     metrics, passed, full = {}, {}, {}
@@ -72,9 +72,19 @@ def evaluate(cases, generations, policy, grades, *, probe):
         passed[arm] = set()
         full[arm] = set()
         critical = 0
+        rejected = set()
+        rejected_turns = defaultdict(set)
+        for finding in adjudicated:
+            if finding["arm"] == arm and finding["verdict"][0] == "0":
+                rejected_turns[finding["case_id"]].add(finding["turn"])
         for c in cases:
             grade = grades[arm]["cases"][c["id"]]
             critical += len(grade["critical"])
+            for i in rejected_turns[c["id"]]:
+                skills = {rule["skill"] for rule in c["criteria"][i - 1]}
+                # A turn verdict cannot identify which of several skills failed.
+                if len(skills) == 1:
+                    rejected.add((c["family_id"], i, next(iter(skills))))
             if grade.get("unresolved"):
                 reasons.add("unresolved_review")
             elif grade["pass"] == "111":
@@ -83,18 +93,19 @@ def evaluate(cases, generations, policy, grades, *, probe):
             family, turn, skill = (event[k] for k in ("family", "turn", "skill"))
             scope = SCOPE_BY_SKILL[skill]
             origin = event["origin"]
-            if origin == "pass":
+            credit = origin == "pass" and (family, turn, skill) not in rejected
+            if credit:
                 passed[arm].add((family, turn, skill))
             else:
                 full[arm].discard(family)
-                if origin != "model":
+                if origin not in ("model", "pass"):
                     reasons.add(origin)
             for bucket in (scope, skill) if scope != skill else (scope,):
                 counts[bucket].update(
                     total=1,
                     raw=int(event["raw"] is True),
                     final=int(event["final"] is True),
-                    passed=int(origin == "pass"),
+                    passed=int(credit),
                 )
         metrics[arm] = {
             "scopes": {scope: dict(counts[scope]) for scope in SCOPES},

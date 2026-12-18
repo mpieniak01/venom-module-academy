@@ -128,6 +128,13 @@ def list_remote_text() -> dict:
     return call_experiment(lambda: {"campaigns": remote_text_service().list()})
 
 
+@remote_router.post("/{campaign_id}/prepare")
+def prepare_dev96(campaign_id: CampaignId, action: str = "run") -> dict:
+    from ...services.training_experiments.gemma_preparation import execute
+
+    return call_experiment(lambda: execute(campaign_id, action))
+
+
 @remote_router.post("/plan")
 def plan_remote_text(spec: RemoteTextSpec | GemmaSpec) -> dict:
     return call_experiment(lambda: remote_text_service().plan(spec))

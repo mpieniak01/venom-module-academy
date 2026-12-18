@@ -26,6 +26,62 @@ def norm(text):
     return normalize("NFC", text.strip())
 
 
+# Regular Polish adjective paradigms. Compare against a supplied phrase,
+# never infer the gender of a noun from its spelling alone.
+_ADJECTIVE_ENDINGS = (
+    ("y", "a", "ą", "e", "ego", "emu", "ej", "ym", "ych", "ymi"),
+    ("i", "a", "ą", "ie", "iego", "iemu", "iej", "im", "ich", "imi"),
+    ("i", "ia", "ią", "ie", "iego", "iemu", "iej", "im", "ich", "imi"),
+)
+
+
+def _same_adjective(expected, actual):
+    if expected == actual:
+        return False
+    for endings in _ADJECTIVE_ENDINGS:
+        for ending in endings:
+            if not expected.endswith(ending):
+                continue
+            stem = expected[: -len(ending)]
+            if len(stem) < 2:
+                continue
+            if endings[0] == "i" and stem.endswith(("k", "g")) != ("a" in endings):
+                continue
+            suffix = actual[len(stem) :]
+            if not actual.startswith(stem) or suffix not in endings:
+                continue
+            # A plural nominative and a singular genitive can share the noun
+            # surface form. Do not decide this contrast without case context.
+            plural, genitive, feminine = endings[3], endings[4], endings[6]
+            if {ending, suffix} in ({plural, genitive}, {plural, feminine}):
+                return False
+            return True
+    return False
+
+
+def grammar_conflict(text, rule):
+    """Prove an incompatible modifier with a fixed, unambiguous noun form."""
+    if rule.get("skill") != "grammar" or rule.get("input_ok") is not True:
+        return False
+    value = norm(text).casefold()
+    if any(ch in value for ch in """"„”«»‘’'`"""):
+        return False
+    for phrase in rule.get("accept", []):
+        words = norm(phrase).casefold().split()
+        if len(words) < 2 or not all(word.isalpha() for word in words):
+            continue
+        adjective, noun = words[-2:]
+        if len(re.findall(rf"(?<![\w-]){re.escape(noun)}(?![\w-])", value)) != 1:
+            continue
+        prefix = "".join(re.escape(word) + r"\s+" for word in words[:-2])
+        match = re.search(
+            rf"(?<![\w-]){prefix}([^\W\d_]+)\s+{re.escape(noun)}(?![\w-])", value
+        )
+        if match and _same_adjective(adjective, match[1]):
+            return True
+    return False
+
+
 def matches(text, rule):
     """Only explicit literal instructions require exact equality."""
     if rule["skill"] not in SKILLS:
@@ -62,7 +118,12 @@ def matches(text, rule):
 
     if any(map(contains, rule.get("reject", []))):
         return False
-    if any(map(contains, rule["accept"])) and all(
+    accepted = any(
+        contains(x, ignore_case=rule["skill"] == "grammar") for x in rule["accept"]
+    )
+    if not accepted and grammar_conflict(text, rule):
+        return False
+    if accepted and all(
         contains(phrase, ignore_case=True) for phrase in rule.get("require", [])
     ):
         return True

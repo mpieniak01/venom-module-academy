@@ -75,18 +75,30 @@ def _pins(root: Path, source: dict) -> dict:
     pair = read_object(root / "pair.json")
     cases, panel = compare.read_panel(root / "dev.json")
     rubric = file_fingerprint(root / "rubric.md")
-    registered = read_object(root / "qualification.json")
-    assessment = qualification.verify(
-        registered,
-        {
-            "panel_sha256": panel,
-            "rubric_sha256": rubric,
-            "case_families": {case["id"]: case["family_id"] for case in cases},
-        },
-        exact_turns=pair.get("focus") == dev96.TARGET,
-    )
-    if not assessment["qualified"]:
-        raise ValueError("campaign_gemma_unqualified")
+    process = "process_archives" in source
+    if process:
+        from .gemma_process_qualification import campaign_proof
+
+        if (
+            pair.get("focus") != dev96.TARGET
+            or pair.get("competence", {}).get("target") != dev96.TARGET
+            or source.get("independent_review_ready") is not True
+        ):
+            raise ValueError("campaign_gemma_process_policy")
+        registered = campaign_proof(root)
+    else:
+        registered = read_object(root / "qualification.json")
+        assessment = qualification.verify(
+            registered,
+            {
+                "panel_sha256": panel,
+                "rubric_sha256": rubric,
+                "case_families": {case["id"]: case["family_id"] for case in cases},
+            },
+            exact_turns=pair.get("focus") == dev96.TARGET,
+        )
+        if not assessment["qualified"]:
+            raise ValueError("campaign_gemma_unqualified")
     if (
         pair["kind"] != "gemma_program_pair"
         or pair["panel_sha256"]["dev"] != panel
@@ -107,6 +119,24 @@ def _pins(root: Path, source: dict) -> dict:
     ):
         raise ValueError("campaign_gemma_pair_invalid")
     extra = {}
+    if process:
+        if (
+            registered["panel_sha256"] != panel
+            or registered["rubric_sha256"] != rubric
+            or {
+                case["scope"]
+                for case in cases
+                if case["family_id"] in source["audit_families"]
+            }
+            != set(dev96.SCOPES)
+        ):
+            raise ValueError("campaign_gemma_process_policy")
+        extra.update(
+            process_sha256=reviews.reviewer.digest(registered),
+            reference_message_microusd=reviews.reference_message_budget(
+                cases, (root / "rubric.md").read_text()
+            ),
+        )
     if source.get("vast", {}).get("probe_sha256") and "competence" not in pair:
         raise ValueError("campaign_gemma_competence_missing")
     if "competence" in pair:
@@ -155,6 +185,20 @@ def plan(directory: Path, spec: GemmaSpec) -> dict:
         and source.get("baseline_training_gate_met") is False
     ):
         blocked.remove("baseline_training_gate_met")
+    # Prepared revisions require the standard start(plan_sha256) approval.
+    if (
+        source.get("manual_plan_approval") is True
+        and "process_archives" in source
+        and source.get("automatic_start") is False
+        and re.fullmatch("dev96-[0-9a-f]{26}", directory.name)
+    ):
+        if (
+            source.get("offer_expires_at")
+            and datetime.fromisoformat(source["offer_expires_at"]).tzinfo
+        ):
+            blocked.remove("automatic_start")
+    if source.get("independent_review_ready") is False:
+        blocked.append("independent_review_not_ready")
     if source.get("id") != spec.campaign_id:
         blocked.append("campaign_id")
     if source.get("prepared_host") == "pending":
@@ -168,18 +212,29 @@ def plan(directory: Path, spec: GemmaSpec) -> dict:
         "source_sha256": fingerprint(source),
         "blockers": blocked,
     }
+    if source.get("manual_plan_approval") is True:
+        expected["prepared_offer_expires_at"] = source.get("offer_expires_at")
     if not blocked:
         try:
             expected.update(_pins(root, source))
             if "vast" in source:
                 expected["vast"] = source["vast"]
                 expected["lease_scope"] = "campaign_v1"
+            reviews.allocate_budget(expected, source)
+            if "vast" in source:
                 if expected.get("competence", {}).get("target") == dev96.TARGET:
                     from venom_module_academy.training.scripts.academy.gemma_execution_plan import (
                         campaign_option,
                     )
 
-                    option = campaign_option(root, source["vast"])
+                    option = campaign_option(root, expected["vast"])
+                    if pool := expected.get("review_pool"):
+                        pool["required_lease_microusd"] = option[
+                            "lease_reservation_microusd"
+                        ]
+                        pool["required_total_microusd"] = option[
+                            "lease_reservation_microusd"
+                        ] + sum(pool["reserves"].values())
                     expected["required_seconds"] = option["required_seconds"]
                     if "performance_basis" in option:
                         expected["performance_basis"] = option["performance_basis"]
@@ -302,7 +357,9 @@ def _evaluate(directory: Path, state: dict) -> dict:
         state,
         comparison,
         root / "rubric.md",
-        read_object(root / "qualification.json"),
+        {}
+        if "process_sha256" in state["plan"]
+        else read_object(root / "qualification.json"),
     )
 
     if policy := state["plan"].get("competence"):
@@ -319,7 +376,12 @@ def _evaluate(directory: Path, state: dict) -> dict:
             if not probe or probe.get("gap_confirmed") is not True:
                 raise ValueError("campaign_gemma_probe_missing")
             result["competence"] = dev96.evaluate(
-                cases, generations, policy, comparison["arms"], probe=probe
+                cases,
+                generations,
+                policy,
+                reviews.scored_arms(comparison, result),
+                probe=probe,
+                adjudicated=result.get("arbitration", {}).get("applied", ()),
             )
         else:
             result["competence"] = competence.evaluate(
@@ -360,7 +422,7 @@ def _operation(
         deadline = state["deadline_at"]
         if name in reviews.REVIEWS and "vast" in state["plan"]:
             policy = state["plan"]["vast"]
-            remaining = min(remaining, policy["review_microusd"])
+            remaining = reviews.review_limit(state, name, remaining)
             reserve = policy["review_seconds"] if name == "review" else 0
             started = clock()
             deadline = min(deadline - reserve, started + policy["review_seconds"])
@@ -396,7 +458,23 @@ def _operation(
         else:
             reply = provider.submit(intent, directory)
     elif name in reviews.REVIEWS:
-        reply = reviews.recover(intent, directory)
+        if (
+            intent.get("review_workers", 1) > 1
+            and not state["stop_requested"]
+            and not state.get("failure")
+            and clock() < intent["deadline_at"]
+            and not (directory / name / "review.json").exists()
+        ):
+            check(directory, state)
+            reply = reviews.run(
+                intent,
+                directory,
+                inputs(directory) / "rubric.md",
+                cache_root=provider.review_cache,
+                clock=clock,
+            )
+        else:
+            reply = reviews.recover(intent, directory)
     else:
         reply = provider.reconcile(intent, directory)
     if reply is None:
@@ -550,6 +628,13 @@ def _report(directory: Path, state: dict, now: float) -> None:
             now - state["started_at"],
             state["billing"],
         )
+        reviews.finalize_impact(
+            state["result"],
+            state["plan"]["competence"],
+            state["cost_microusd"],
+            now - state["started_at"],
+            state["billing"],
+        )
     report = {
         key: state[key]
         for key in (
@@ -654,7 +739,7 @@ def tick(
         )
         if step in reviews.REVIEWS and state["billing"] == "pending":
             if pending:
-                # Read-only recovery failed. Preserve the outstanding billing intent.
+                # Receipt reconciliation failed. Preserve the outstanding billing intent.
                 state.update(status="finalizing", next_step="report")
             state["error"] = "campaign_gemma_review_reconciliation_required"
             state["result"] = {

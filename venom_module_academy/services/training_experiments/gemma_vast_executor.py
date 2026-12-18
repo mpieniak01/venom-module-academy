@@ -291,6 +291,7 @@ class VastExecutor:
             isinstance(state["plan"].get("vast"), dict), "campaign_gemma_policy_missing"
         )
         policy = state["plan"]["vast"]
+        controller.reviews.check_provider_limits(state["plan"])
         request = state["plan"]["request"]
         _check_limits(policy, request["max_seconds"], request["max_cost_microusd"], 1)
         profile = WorkloadProfile.model_validate(policy["profile"])
@@ -412,6 +413,10 @@ class VastExecutor:
         if (output / "assignment.json").exists():
             return self.reconcile(intent, directory)
         _require(intent["name"] == "control", "campaign_gemma_second_lease_denied")
+        if pool := state["plan"].get("review_pool"):
+            controller.reviews.reviewer.check_review_credit(
+                sum(pool["reserves"].values()), self.review_cache
+            )
         return self._reserve(intent, directory, policy, output, 1)
 
     def _reserve(self, intent, directory, policy, output, count):

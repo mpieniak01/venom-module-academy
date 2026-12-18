@@ -1276,3 +1276,82 @@ def test_repair_ssh_on_bound_host(pilot, monkeypatch):
     ]
     assert vast.lease.qualify.call_count == 2
     assert (pilot.root / "supervision/repair-qualify.json").exists()
+
+
+def test_dev96_blind_routing_and_restart(tmp_path):
+    families = dict(
+        A="audit", B="same", C="same", D="uncertain", E="clean1", F="clean2", G="mixed"
+    )
+    labels = ["candidate", "base", "control"]
+    packet = {
+        "bundle_id": "a" * 64,
+        "cases": [
+            {
+                "id": cid,
+                "family_id": family,
+                "criteria": [[{"skill": "literal", "exact": "ok"}]],
+                "answers": [
+                    [{"text": "other" if cid == "D" and label == "base" else "ok"}]
+                    for label in labels
+                ],
+            }
+            for cid, family in families.items()
+        ],
+    }
+    arms = {
+        label: {
+            "cases": {
+                cid: {
+                    "pass": "0"
+                    if cid == "B" or (cid == "G" and label == "candidate")
+                    else "1",
+                    "critical": [],
+                }
+                for cid in families
+            }
+        }
+        for label in labels
+    }
+    comparison = {"case_families": families, "arms": arms}
+    mapping = {cid: labels for cid in families}
+    plan = {
+        "competence": {"target": gemma_pair_review.dev96.TARGET},
+        "audit_families": ["audit"],
+        "rubric_sha256": "b" * 64,
+        "independent_reviewer": {
+            **reviewer.PRIMARY.model_dump(),
+            "model": "test/second",
+        },
+    }
+    blind = tmp_path / "blind"
+    blind.mkdir()
+    (blind / "key.json").write_text(json.dumps({"mapping": mapping}))
+    (blind / "reviewer.json").write_text(json.dumps(packet))
+    state = {"plan": plan}
+    intent = gemma_pair_review.prepare(tmp_path, state, "independent", comparison)
+    selected, report = gemma_pair_review.route(packet, comparison, ["audit"], mapping)
+    assert json.loads((blind / "independent.json").read_text()) == selected
+    assert intent["packet_sha256"] == gemma_pair_review.compare.fingerprint(selected)
+    assert report["control_family"] in {"clean1", "clean2"}
+    assert len(selected["cases"]) == 6 and selected["cases"][:4] == packet["cases"][:4]
+    assert [(f["case_id"], f["variant"], f["reason"]) for f in report["flags"]] == [
+        ("B", i, "rejected") for i in (1, 2, 3)
+    ] + [("D", 2, "contradiction"), ("G", 1, "rejected")]
+    assert (
+        gemma_pair_review.prepare(tmp_path, state, "independent", comparison) == intent
+    )
+    (blind / "routing.json").write_text("{}")
+    with pytest.raises(ValueError, match="sample_changed"):
+        gemma_pair_review.evaluate(tmp_path, state, comparison, tmp_path, {})
+
+
+def test_dev96_missing_or_inconclusive_turns():
+    select = gemma_pair_review.disputed_turns
+    rows = [{"text": "ok"}, {"text": "ok", "truncated": True}]
+    assert select(rows, [[], []], None) == {1: "missing", 2: "missing"}
+    assert select(rows, [[], []], {"pass": "11", "critical": []}) == {
+        1: "unconfirmed",
+        2: "unresolved",
+    }
+    with pytest.raises(ValueError, match="criteria_missing"):
+        select(rows, [], None)

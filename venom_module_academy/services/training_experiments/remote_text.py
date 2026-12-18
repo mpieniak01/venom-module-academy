@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from collections.abc import Callable
 from pathlib import Path
 from time import time
@@ -239,47 +241,8 @@ class RemoteTextService:
         return self._store_plan(campaign.campaign_id, expected, quote)
 
     def _store_plan(self, campaign_id: str, expected: dict, quote: dict) -> dict:
-        plan_hash = fingerprint(expected)
-        directory = self.directory(campaign_id)
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with file_lock(self.root / ".catalog.lock"):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            path = directory / _STATE_FILENAME
-            if path.exists():
-                state = self.status(campaign_id)
-                if state["plan_sha256"] != plan_hash:
-                    raise ValueError("campaign_plan_conflict")
-                return state
-            state = {
-                "campaign_id": campaign_id,
-                "status": "planned",
-                "plan_sha256": plan_hash,
-                "plan": expected,
-                "quote": quote,
-                "cleanup": {"state": "not_started"},
-                "stop_requested": False,
-                "recovery_attempts": 0,
-                "started_at": None,
-                "deadline_at": None,
-                "search_cutoff_at": None,
-                "last_sync_at": None,
-                "remote": None,
-                "evidence": {},
-                "result": None,
-                "error": None,
-            }
-            if self._gemma(state):
-                blockers = expected["blockers"]
-                state.update(
-                    intents={},
-                    receipts={},
-                    billing="not_started",
-                    cost_microusd=0,
-                    next_step="blocked" if blockers else "start",
-                    error="campaign_gemma_plan_blocked" if blockers else None,
-                )
-            atomic_json(path, state)
-            return state
+        store_plan(self.root, campaign_id, expected, quote)
+        return self.status(campaign_id)
 
     def heartbeat(self) -> None:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -315,6 +278,14 @@ class RemoteTextService:
                 raise ValueError("campaign_remote_already_active")
             if self._gemma(state):
                 remote_gemma.check(directory, state)
+                expiry = state["plan"].get("prepared_offer_expires_at")
+                if (
+                    expiry
+                    and datetime.fromisoformat(expiry).timestamp() <= self.clock()
+                ):
+                    raise ValueError("campaign_gemma_offer_expired")
+                if expiry:
+                    remote_gemma.reviews.check_provider_limits(state["plan"])
                 if self.gemma is None:
                     raise ValueError("campaign_gemma_executor_unavailable")
                 if hasattr(self.gemma, "authorize"):
@@ -587,3 +558,48 @@ def remote_text_service() -> RemoteTextService:
     return RemoteTextService(
         local, rental, host, gemma=VastExecutor(rental, local.experiments.root)
     )
+
+
+def store_plan(root: Path, campaign_id: str, expected: dict, quote: dict) -> dict:
+    """Persist a plan without constructing a rental or dispatching work."""
+    plan_hash = fingerprint(expected)
+    directory = operator_path(root / _CAMPAIGN_ID.validate_python(campaign_id))
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with file_lock(root / ".catalog.lock"):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        path = directory / _STATE_FILENAME
+        if path.exists():
+            state = read_object(path)
+            if state["plan_sha256"] != plan_hash:
+                raise ValueError("campaign_plan_conflict")
+            return state
+        state = {
+            "campaign_id": campaign_id,
+            "status": "planned",
+            "plan_sha256": plan_hash,
+            "plan": expected,
+            "quote": quote,
+            "cleanup": {"state": "not_started"},
+            "stop_requested": False,
+            "recovery_attempts": 0,
+            "started_at": None,
+            "deadline_at": None,
+            "search_cutoff_at": None,
+            "last_sync_at": None,
+            "remote": None,
+            "evidence": {},
+            "result": None,
+            "error": None,
+        }
+        if RemoteTextService._gemma(state):
+            blockers = expected["blockers"]
+            state.update(
+                intents={},
+                receipts={},
+                billing="not_started",
+                cost_microusd=0,
+                next_step="blocked" if blockers else "start",
+                error="campaign_gemma_plan_blocked" if blockers else None,
+            )
+        atomic_json(path, state)
+        return state

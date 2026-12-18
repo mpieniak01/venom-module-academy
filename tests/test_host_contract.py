@@ -47,6 +47,15 @@ def test_manifest_preserves_all_legacy_operations_and_schemas():
         for path, operations in openapi["paths"].items()
         if path != "/health"
     }
+    prepare = module_paths.pop(
+        "/api/v1/academy/experiments/campaigns/remote/text/{campaign_id}/prepare"
+    )
+    assert set(prepare) == {"post"}
+    parameters = {param["name"]: param for param in prepare["post"]["parameters"]}
+    assert set(parameters) == {"campaign_id", "action"}
+    assert parameters["campaign_id"]["in"] == "path"
+    assert parameters["action"]["in"] == "query"
+    assert parameters["action"]["schema"]["default"] == "run"
     assert module_paths == legacy["paths"]
     assert openapi["components"] == legacy["components"]
 

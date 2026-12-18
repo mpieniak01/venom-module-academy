@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +17,7 @@ from venom_module_academy.services.remote_training.lifecycle import (
 )
 from venom_module_academy.services.remote_training.paths import operator_path
 
+from . import gemma_competence as competence
 from . import gemma_conversation_compare as compare
 from . import gemma_dev96 as dev96
 from . import gemma_remote_review as reviewer
@@ -222,16 +224,216 @@ def register(
     }
 
 
+def arbitration_packet(packet, jobs, differences, rubric):
+    """Expose only unresolved turns, without labels, verdicts or future context."""
+    cases = {case["id"]: case for case in packet["cases"]}
+    disputed = {(row["case"], row["variant"], row["turn"]) for row in differences}
+    items = []
+    for job in jobs:
+        case = cases[job["case"]]
+        for variant in job["variants"]:
+            answers = case["answers"][variant - 1]
+            for turn, answer in enumerate(answers, 1):
+                key = (case["id"], variant, turn)
+                if job["status"] in {"agrees", "disagrees"} and key not in disputed:
+                    continue
+                rules = case["criteria"][turn - 1] if "criteria" in case else []
+                checks = [
+                    {
+                        "skill": rule["skill"],
+                        "matched": competence.matches(answer["text"], rule),
+                    }
+                    for rule in rules
+                ]
+                item = {
+                    "turn": turn,
+                    "turns": case["turns"][:turn],
+                    "answers": answers[:turn],
+                    "criteria": rules,
+                }
+                identifier = reviewer.digest(
+                    [case["id"], job["request_sha256"], variant, item]
+                )
+                items.append({"id": identifier, **item})
+                job.setdefault("checks", []).append(
+                    {
+                        "id": identifier,
+                        "variant": variant,
+                        "turn": turn,
+                        "signals": checks,
+                    }
+                )
+    return {"rubric": rubric, "items": items}
+
+
+def reconcile(packet, decisions):
+    """Record a separate source review. It cannot certify the primary reviewer."""
+    if decisions.get("packet_sha256") != reviewer.digest(packet):
+        raise ValueError("arbitration_packet_changed")
+    pending = {item["id"]: item for item in packet["items"]}
+    resolved = []
+    for decision in decisions["decisions"]:
+        item = pending.pop(decision["id"], None)
+        grade = reviewer.TurnGrade.model_validate(decision["grade"])
+        if item is None or grade.turn != item["turn"] or not grade.reason.strip():
+            raise ValueError("invalid_arbitration_decision")
+        answer = item["answers"][-1]
+        isolated = reviewer.ConversationGrade(
+            turns=[grade.model_copy(update={"turn": 1})]
+        )
+        reviewer.isolated_grades(
+            {"id": item["id"], "answers": [[answer]]}, isolated.model_dump_json()
+        )
+        if grade.verdict == "pass" and any(
+            ("sentence" in rule or "exact" in rule)
+            and not competence.matches(answer["text"], rule)
+            for rule in item["criteria"]
+        ):
+            raise ValueError("arbitration_literal_violation")
+        resolved.append(decision)
+    return {
+        "resolved": resolved,
+        "pending": sorted(pending),
+        "promotion_allowed": False,
+    }
+
+
+def replay(pack: Path, cards: Path, prepared: Path, archives: list[Path]) -> dict:
+    """Compare exact archived requests with the frozen reference without a client."""
+    summary = prepare(pack, cards, prepared)
+    rubric = operator_path(pack / "rubric.md").read_text(encoding="utf-8")
+    packet = compare.read(prepared / "reviewer.json")
+    reference = compare.read(prepared / "reference.json")
+    archives = list(dict.fromkeys(operator_path(path) for path in archives))
+    if not archives or any(not path.is_dir() for path in archives):
+        raise ValueError("review_archive_directory_required")
+
+    jobs = []
+    differences = []
+    totals = Counter()
+    for case, expected in zip(packet["cases"], reference["grades"], strict=True):
+        offset = 0
+        for request_case in reviewer.review_cases([case], rubric):
+            payload = reviewer.request(request_case, rubric)
+            token = reviewer.digest(payload)
+            cap = reviewer.reserve(payload)
+            count = len(request_case["answers"])
+            target = expected["grades"][offset : offset + count]
+            job = {
+                "case": case["id"],
+                "variants": list(range(offset + 1, offset + count + 1)),
+                "request_sha256": token,
+                "sources": [],
+                "invalid_sources": [],
+            }
+            jobs.append(job)
+            signatures = set()
+            for directory in archives:
+                row = None
+                path = directory / f"{token}.json"
+                try:
+                    row = reviewer._read_optional(path)
+                    if row is None:
+                        continue
+                    checked, _ = reviewer._checked_grade(request_case, row, cap)
+                except ValueError as error:
+                    job["invalid_sources"].append(
+                        {
+                            "path": str(path),
+                            "reason": "finish_length"
+                            if row and row.get("finish") == "length"
+                            else type(error).__name__,
+                        }
+                    )
+                    continue
+                job["sources"].append(str(path))
+                signatures.add(tuple(qualification.grade(g) for g in checked["grades"]))
+
+            if len(signatures) != 1:
+                if signatures:
+                    job["status"] = "conflict"
+                else:
+                    job["status"] = "invalid" if job["invalid_sources"] else "missing"
+                offset += count
+                continue
+
+            (signature,) = signatures
+            actual = {
+                "id": case["id"],
+                "grades": [
+                    {"pass": marks, "critical": critical}
+                    for marks, critical, _ in signature
+                ],
+            }
+            metrics = reviewer.concordance(
+                [actual], [{"id": case["id"], "grades": target}]
+            )
+            totals.update(
+                {k: v for k, v in metrics.items() if k != "promotion_allowed"}
+            )
+            job["status"] = (
+                "agrees" if metrics["matched"] == metrics["turns"] else "disagrees"
+            )
+            for variant, actual_grade, expected_grade in zip(
+                job["variants"], actual["grades"], target, strict=True
+            ):
+                for turn, (mark, wanted) in enumerate(
+                    zip(actual_grade["pass"], expected_grade["pass"], strict=True), 1
+                ):
+                    observed = (mark, turn in actual_grade["critical"])
+                    required = (wanted, turn in expected_grade["critical"])
+                    if observed != required:
+                        differences.append(
+                            {
+                                "case": case["id"],
+                                "variant": variant,
+                                "turn": turn,
+                                "actual": observed,
+                                "expected": required,
+                            }
+                        )
+            offset += count
+    arbitration = arbitration_packet(packet, jobs, differences, rubric)
+    return {
+        **summary,
+        "arbitration": arbitration,
+        "status": "archive_audit",
+        "requests_by_status": dict(Counter(job["status"] for job in jobs)),
+        "turn_agreement": dict(totals),
+        "disagreements": differences,
+        "requests": jobs,
+        "new_cost_usd": "0",
+        "promotion_allowed": False,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", type=Path)
     parser.add_argument("cards", type=Path)
     parser.add_argument("prepared", type=Path)
-    parser.add_argument("--receipts", type=Path)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--receipts", type=Path)
+    inputs.add_argument("--audit-archive", type=Path, action="append")
     parser.add_argument("--qualification-output", type=Path)
+    parser.add_argument("--arbitration-output", type=Path)
+    parser.add_argument("--decisions", type=Path)
     args = parser.parse_args()
+    if (args.arbitration_output or args.decisions) and not args.audit_archive:
+        parser.error("arbitration requires --audit-archive")
     if bool(args.receipts) != bool(args.qualification_output):
         parser.error("--receipts and --qualification-output must be supplied together")
+    if args.audit_archive:
+        result = replay(args.pack, args.cards, args.prepared, args.audit_archive)
+        packet = result.pop("arbitration")
+        result["arbitration_sha256"] = reviewer.digest(packet)
+        result["arbitration_turns"] = len(packet["items"])
+        if args.arbitration_output:
+            _pin(operator_path(args.arbitration_output), packet)
+        if args.decisions:
+            result["source_review"] = reconcile(packet, compare.read(args.decisions))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
     if args.receipts is None:
         result = prepare(args.pack, args.cards, args.prepared)
     else:

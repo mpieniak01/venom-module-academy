@@ -135,7 +135,9 @@ def _campaign(qualification: object, comparison: dict) -> tuple[dict, str]:
     return campaign, cost
 
 
-def _secondary(campaign: dict, marks: dict) -> dict | None:
+def _secondary(
+    campaign: dict, marks: dict, *, exact_turns: bool = False
+) -> dict | None:
     secondary = campaign.get("independent_review")
     if secondary is None:
         return None
@@ -161,9 +163,38 @@ def _secondary(campaign: dict, marks: dict) -> dict | None:
         for case, raw in rows.items():
             first, flagged, _ = marks[arm][case]
             second, critical, uncertain = review.grade(raw)
+            if "review_turns" in secondary:
+                selection = secondary["review_turns"]
+                if (
+                    not exact_turns
+                    or not isinstance(selection, dict)
+                    or selection.keys() != rows.keys()
+                ):
+                    raise ValueError("independent_review_selection_invalid")
+                indices = selection[case]
+                if (
+                    not isinstance(indices, list)
+                    or not indices
+                    or any(
+                        type(i) is not int or not 1 <= i <= len(first) for i in indices
+                    )
+                    or indices != sorted(set(indices))
+                    or any(
+                        bit == "0" and i not in indices
+                        for i, bit in enumerate(first, 1)
+                    )
+                ):
+                    raise ValueError("independent_review_selection_invalid")
+                first = "".join(first[i - 1] for i in indices)
+                flagged = tuple(
+                    slot for slot, i in enumerate(indices, 1) if i in flagged
+                )
             if len(first) != len(second):
                 raise ValueError("independent_review_turns_differ")
-            if uncertain or flagged != critical or ("0" in first) != ("0" in second):
+            differs = (
+                first != second if exact_turns else ("0" in first) != ("0" in second)
+            )
+            if uncertain or flagged != critical or differs:
                 disagreements.add(case)
     return {"sample": sorted(sample or ()), "disagreements": sorted(disagreements)}
 
@@ -185,6 +216,8 @@ def decide(
     qualification: dict | None = None,
     *,
     control: str | None = None,
+    exact_turns: bool = False,
+    process: tuple[Path, str] | None = None,
 ) -> dict:
     """Issue a fail-closed stage decision. It never authorizes activation."""
     result: dict[str, Any] = {
@@ -223,12 +256,25 @@ def decide(
         return _verdict(result, "unresolved", "conversation_review_unresolved")
 
     try:
-        assessment = review.verify(qualification, comparison)
+        if process is not None:
+            from venom_module_academy.services.training_experiments.gemma_process_qualification import (
+                verify_campaign,
+            )
+
+            if not exact_turns or not isinstance(qualification, dict):
+                raise ValueError("campaign_gemma_process_policy")
+            assessment = verify_campaign(
+                *process, comparison, qualification["campaign_review"]
+            )
+        else:
+            assessment = review.verify(
+                qualification, comparison, exact_turns=exact_turns
+            )
         result["qualification"] = assessment
         if not assessment["qualified"]:
             return _verdict(result, "unresolved", *assessment["reasons"])
         campaign, result["review_cost_usd"] = _campaign(qualification, comparison)
-        secondary = _secondary(campaign, marks)
+        secondary = _secondary(campaign, marks, exact_turns=exact_turns)
         result["independent_review"] = secondary
     except (KeyError, TypeError, ValueError) as exc:
         reason = (
@@ -242,12 +288,20 @@ def decide(
         return _verdict(result, "unresolved", "decision_review_disagreement")
     if control is not None and secondary is None:
         return _verdict(result, "unresolved", "independent_review_required")
+    return score_quality(result)
+
+
+def score_quality(result):
+    """Apply the same quality gates after verified turn adjudication."""
+    quality = result["quality"]
+    control_quality = result.get("control_quality")
+    secondary = result["independent_review"]
     regressions = []
     if quality["new_critical"]:
         regressions.append("new_critical_errors")
     if quality["delta"]["losses"]:
         regressions.append("parent_conversations_lost")
-    if control is not None:
+    if control_quality is not None:
         if control_quality["new_critical"]:
             regressions.append("new_critical_vs_control")
         if control_quality["delta"]["losses"]:
@@ -263,7 +317,7 @@ def decide(
     if len(quality["gained_families"]) < MIN_GAIN_FAMILIES:
         return _verdict(result, "no_improvement", "insufficient_independent_families")
     if (
-        control is not None
+        control_quality is not None
         and len(control_quality["gained_families"]) < MIN_GAIN_FAMILIES
     ):
         return _verdict(result, "no_improvement", "insufficient_gain_vs_control")
