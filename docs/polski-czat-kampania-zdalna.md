@@ -1,13 +1,78 @@
 # Polski czat · plan wdrożenia zdalnej kampanii Gemmy 12B
 
-**15.12.2026 · [Roadmapa Academy i odbiór PR 3A–4C](roadmap-academy.md).** Obowiązuje jedna tymczasowa VM na kampanię. Wykonanie sprawdzono na zaślepkach. Wniosek jakościowy o bazie NF4 pozostaje otwarty.
+**17.12.2026 · [Roadmapa Academy i odbiór PR 3A–5](roadmap-academy.md).** Obowiązuje jedna tymczasowa VM na kampanię. Wykonanie sprawdzono na zaślepkach. Wniosek jakościowy o bazie NF4 pozostaje otwarty.
+
+## PR 5 · Jedno zlecenie przygotowania DEV96
+
+**Plan implementacji z 17.12.2026.** Jedno zlecenie Academy ma odtworzyć kwalifikację, wykonać dostępne naprawy, przygotować kampanię i zwrócić jedną decyzję. Poniższe prace mają wspólny odbiór. Nie wymagają osobnych poleceń operatora. Domyślne wykonanie jest lokalne, bez sieci. Testy całego przebiegu korzystają wyłącznie z zaślepek.
+
+### Obsługa wdrożenia lokalnego
+
+Z katalogu Venoma z załadowanym modułem uruchom jedno zlecenie offline.
+
+```bash
+ENV_FILE=/dev/null PYTHONPATH="$PWD/modules/venom-module-academy:$PWD" \
+  .venv/bin/python -m venom_module_academy.services.training_experiments.gemma_preparation \
+  pl-odpowiedz-dev96-v7-20261216
+```
+
+Ten sam kontroler obsługuje `POST /api/v1/academy/experiments/campaigns/remote/text/{campaign_id}/prepare?action=run`. Akcje `status`, `pause` i `resume` są też dostępne przez `--action`. Pauza obowiązuje na granicy etapów i przed kolejnym żądaniem. Po restarcie powtórzenie zlecenia uzgadnia rejestr opłat i wykorzystuje zapis kwalifikacji zgodny z rewizją oraz skrótem raportu. Wywołanie jest synchroniczne. Wznowienie wymaga ponownego wywołania przez klienta lub operatora.
+
+- Źródłem jest katalog `data/training/gemma-remote/<id>`. Dla v7 wystarcza istniejący wynik kwalifikacji i archiwa rozpoznane po skrótach paneli. Dla nowego układu `preparation.json` zawiera np. `{"panels":["one","two"],"limit_usd":"0.12"}`. Katalogi `panels/<nazwa>/` dostarczają panel, intencję, klucz, pakiet ocen i wzorzec w plikach JSON. Pokwitowania pochodzą z `qualification/cache`.
+- Opcjonalny `offer.json` zawiera `campaign_sha256`, `proposed_vast` oraz `expires_at` ze strefą czasową. Historyczne pliki `prelaunch-*.json` służą wyłącznie do oszacowania kosztu. Domyślne limity przy pustym ENV_FILE opisują profil offline.
+- Raport `.preparation/<id>/status.json` zawiera etapy, blokady, koszt, brakujące żądania i decyzję. `no_go` kończy przebieg z blokadą. Przy `decision_required` sprawdź stan obciążeń. Tylko CLI z jawnym `--approve-review-sha256` dla aktualnego skrótu partii może zlecić wycenione oceny. Niepewnego obciążenia nie ponawiaj. Po rozliczeniu kontroler ponownie oblicza wynik i koszt.
+- `ready_for_approval` wskazuje nowy katalog `dev96-…` i skrót planu. Oryginał pozostaje bez zmian. Najem wymaga oddzielnego startu z tym skrótem, aktualną ofertą i nadzorem. Żaden test nie wymaga zewnętrznych usług.
+
+### Automatyczne odświeżanie planu Vast po kwalifikacji
+
+Dla istniejącego zlecenia użyj tego samego CLI z `--action resume --refresh-vast` w profilu Academy z dostępem do rynku Vast. Domyślne wykonanie i API nadal pracują offline. Flaga odczytuje szablon, dostępne saldo i oferty. Nie tworzy instancji ani nie ponawia ocen. Dla każdej oferty kontroler wylicza najdłuższe okno mieszczące się w limicie po odjęciu obu pul recenzji i transferu. Okno można skrócić tylko o czas odzyskany dzięki szybszemu pobraniu wag. Kontroler podnosi wtedy wymaganą przepustowość w profilu i ponownie sprawdza zapas czasu. Uwzględnia wcześniejsze wyniki hosta, jeśli są dostępne.
+
+W katalogu zlecenia `offer.json` zawiera aktualną wycenę, `plan.json` ostatni przygotowany plan, a `status.json` wiążącą decyzję i skrót. Sprawdź zgodność skrótu i termin ważności przed zatwierdzeniem. Wycena jest ważna przez 10 minut od obserwacji. Odświeżenie po wygaśnięciu daje nowy skrót do zatwierdzenia. Wybór hosta powtarza się przy uruchomieniu w granicach zatwierdzonego profilu i ceny.
+
+`ready_for_approval` dotyczy propozycji. Pole `start_blockers` wskazuje niespełnione limity procesu wykonawczego. Kontroler przed przyjęciem planu do kolejki sprawdza limit wiadomości, rozmowy i dnia. Przed najmem wykonawca sprawdza pozostały budżet klucza po odjęciu zużycia dziennego i nierozliczonych rezerwacji. Zatwierdzenie samej kwalifikacji nie zmienia konfiguracji usługi.
+
+### Stan wyjściowy przed PR 5
+
+- Wyniki są w archiwum, a przygotowanie argumentów `--archive`, porównanie pokwitowań i symulacja pułapu wymagają oddzielnych operacji. Stary raport gotowości v7 widzi tylko jeden aktualny panel.
+- W v7 `automatic_start` i `independent_review_ready` są wyłączone. Brakuje `process_archives`, więc po przejściu wcześniejszych blokad `remote_gemma._pins` wybiera ścieżkę z nieistniejącym `qualification.json`. Samo uzyskanie dwóch wyników 72/72 nie przygotuje kampanii.
+- Kontroler wymaga dostawcy na etapie `tick`. Przygotowanie musi działać przed wyborem wykonawcy i bez dostępu do kluczy. Brak zgody na najem nie może zatrzymywać analizy lokalnej.
+
+### Zakres jednego wdrożenia
+
+| Część | Zmiana w Academy | Wynik automatyczny |
+| --- | --- | --- |
+| 5A | W API i CLI kampanii dodać wspólne zlecenie przygotowania przed `remote_gemma.plan`. Zapisać identyfikator, rewizję wejść, tryb, limity i stan etapów przed pierwszą operacją. | Po restarcie kontroler odnajduje zlecenie. Wykonuje wszystkie niezależne prace, nawet gdy część zależna czeka na dowód. |
+| 5B | W `gemma_process_qualification` odkryć oba panele z manifestu, sprawdzić skróty, rubrykę, modele, trasy i rozłączność rodzin. Uzgodnić archiwa z rejestrem opłat. | Każde pokwitowanie ma status i powód. Kopie liczą się raz, konflikt treści blokuje użycie. Wadliwa odpowiedź nadal wchodzi do kosztu. |
+| 5C | W `gemma_remote_review` uruchomić walidację kompletności, wariantu, numeru tury i dosłowności cytatu przed użyciem wyniku. | Dla pustej odpowiedzi lub błędnej numeracji powstaje plan naprawy wyłącznie brakującej oceny. Zachować oryginalny numer nawet przy jednej turze. Nie przepisywać pokwitowań. |
+| 5D | W `gemma_dispute_evidence` sprawdzić wymagania z całej historii, uwzględniając korekty. Rozróżniać zapowiedź od wykonania oraz obowiązek zapisu daty od konkretnej daty. | Ten sam mechanizm bada spór i błędną zgodę. Rozstrzyga tylko przy wystarczających dowodach. Bez identyfikatorów przypadków, list wyjątków i dostępu do wzorca podczas decyzji. |
+| 5E | Połączyć wybór tur, arbitraż, punktację kompetencji i wpływ blokad z `gemma_pair_review` i `gemma_process_qualification`. Dla braków policzyć osiągalność obu progów przy dopuszczalnych werdyktach i sprawdzić wspólny scenariusz na zaślepkach. | Raport oddziela wynik potwierdzony, pułap i minimalny zakres uzupełnień. Gdy choć jeden panel nie może przejść, koszt zleconych uzupełnień wynosi zero. Wzorzec służy wyłącznie do pomiaru po decyzji. |
+| 5F | Wykorzystać istniejącą kolejkę równoległą, rezerwacje i pamięć wyników. Najpierw uzgodnić Lunę, potem dopuścić wymagane oceny Mini po sprawdzeniu osiągalności. Po każdej partii przeliczyć braki i budżet. | W trybie offline powstaje wycena. Rzeczywiste uzupełnienie wymaga ważnej zgody na ten zakres. Dopuścić najwyżej jedną powiązaną naprawę potwierdzonego wadliwego wyniku w limicie. Niepewne obciążenie wymaga uzgodnienia, bez ponownej wysyłki. |
+| 5G | Zbudować nową rewizję pakietu bez zmiany v7. Dla każdego panelu umieścić pakiet, rubrykę i obie recenzje pod katalogiem kampanii. Wygenerować względne ścieżki `process_archives` i zweryfikować `campaign_proof`, `_pins` oraz `verify_campaign`. | Gotowość recenzji wynika z kompletnych dowodów. Brak pliku lub zmiana skrótu daje konkretną blokadę. Wynik symulacji nie odblokowuje rzeczywistej kampanii. |
+| 5H | Sprawdzić wersje pracownika i generatora, parę kontrola–kandydat, koszty recenzji, czas pracy modelu, transfer i rezerwę na odbiór. Wykorzystać istniejący wybór lokalnie lub Vast oraz `gemma_accounting`. | Jeden raport podaje koszt poniesiony, zarezerwowany i prognozowany, czas etapów, ważność oferty, limity dostawcy i wszystkie blokady. Nieaktualna oferta pozostaje szacunkiem. |
+
+### Decyzja i odbiór
+
+Kontroler zapisuje przy każdym przejściu etap, czas ostatniego postępu, przyczynę, dowód, podjętą naprawę i następne działanie. Wznawia tylko prace zależne od zmienionych danych. Operator widzi jeden raport i może wstrzymać lub wznowić zlecenie. Koniec przebiegu ma jeden z trzech wyników.
+
+- **NO-GO** gdy próg jest nieosiągalny, ryzyko nierozstrzygnięte albo plan przekracza limity. Raport grupuje przyczyny według kompetencji i wskazuje wpływ na decyzję.
+- **Potrzebna decyzja** gdy wyczerpano czynności lokalne i potrzebna jest zgoda na konkretny koszt lub rozstrzygnięcie niepewnego obciążenia. Zgoda na ocenę nie obejmuje najmu.
+- **Plan do zatwierdzenia** gdy oba panele mają potwierdzone po 72/72 i kontrole przygotowania przeszły. Przed startem ponownie sprawdzić ważność parametrów i zgodę dla tej rewizji. Nie włączać automatycznego startu przy tworzeniu pakietu.
+
+**Odbiór jednym poleceniem testowym** obejmuje wszystkie poniższe scenariusze bez ręcznego kopiowania plików, zmiany flag i wydawania poleceń pomiędzy etapami.
+
+1. Odtworzyć punkt odniesienia v7 w dotychczasowej polityce na zaślepkach. Porównać nową politykę na tych samych wejściach. Oddzielić odzyskane dowody od braków. Powtórzenie bez zmian daje tę samą decyzję i zero nowych wywołań recenzentów.
+2. Na rozłącznych rodzinach sprawdzić obie klasy sporów, błędne wspólne werdykty i kontrprzykłady ze zmianą statusu, terminu, ilości, materiału lub pominięciem obowiązku zapisu. Raportować błędne akceptacje, odrzucenia i nierozstrzygnięte tury oddzielnie. Wymagać braku błędnych rozstrzygnięć w zestawie odbiorowym.
+3. Zasymulować restart po rezerwacji i po zapisie odpowiedzi, duplikat, uszkodzony skrót, brak pliku, wyczerpany limit i niepewną opłatę. Sprawdzić brak podwójnych obciążeń, brak pętli ponowień i ukończenie niezależnych kontroli.
+4. Przepuścić syntetyczne 72/72 na obu panelach przez rzeczywisty kod kontrolera z atrapami usług. Sprawdzić blokadę bez zgody oraz ścieżkę po symulowanym zatwierdzeniu. Jeden najem i jedno pobranie wag, pomiar NF4, przy braku luki zakończenie, przy luce oba ramiona, zweryfikowany odbiór, zwolnienie VM, ocena poza VM i raport. Sprawdzić też wstrzymanie usuwania przy niepełnym odbiorze.
+
+PR można odebrać z prawidłowym NO-GO na archiwum. Warunkiem jest samodzielna obsługa obu gałęzi przez kontroler. Nie obniżać progu kwalifikacji. W tym etapie nie uruchamiać usług płatnych, treningu ani FINAL48.
 
 ## Aktualny przebieg kampanii
 
 1. **3A–3C.** Oddzielić testy od płatnych usług. Przed najmem zatwierdzić jeden plan z limitem czasu, transferu i kosztu, paczką startową, pomiarem i dwiema paczkami treningowymi. Uzbroić lokalny timer. Zapisać jeden przydział w `vast/control/assignment.json`. Katalog kontroli przechowuje przydział całej kampanii.
 2. **3D–3E.** Rejestrować etapy, postęp i interwencje. Sprawdzić zależności i sandbox przed pobraniem wag. Jedna kopia służy bazie, kontroli i kandydatowi. Wznowienie wykorzystuje pliki na tej samej VM i wspólny termin. Po awarii odzyskiwać wynik lub naprawić rozpoznany problem w dozwolonym oknie.
 3. **3F i 4A.** W kampanii kompetencyjnej uruchomić przypięty pomiar NF4 dla wybranej luki, również gdy wcześniejsze dowody posłużyły do przygotowania danych. Tylko kompletny pomiar z potwierdzoną luką dopuszcza trening. Prowadzić ramiona kolejno, ze wspólnym rodzicem i odrębnymi dowodami. Sprawdzać archiwa i odpowiedzi poza VM.
-4. **3G.** Zniszczyć VM także w razie braku luki, zatrzymania lub błędu. Po zamknięciu przeprowadzić wymagane recenzje z zebranych wyników. Raport ma rozdzielać stan zasobów, koszt, transfer, jakość i decyzję. Nowy najem wymaga nowej kampanii. Testy automatyczne nie korzystają z płatnych usług.
+4. **3G.** Przed usunięciem VM potwierdzić zakończenie rozpoczętych treningów i sprawdzić lokalne kopie wyników. STOP, błąd lub utrata SSH nie omijają kontroli. Przy braku potwierdzenia wstrzymać usuwanie i zgłosić ryzyko kosztu. Wyjątek wymaga udokumentowanej awarii bez możliwości sterowania i naprawy oraz decyzji operatora. Po zamknięciu przeprowadzić wymagane recenzje z zebranych wyników. Raport ma rozdzielać stan zasobów, koszt, transfer, jakość i decyzję. Nowy najem wymaga nowej kampanii. Testy automatyczne nie korzystają z płatnych usług.
 
 ## Co ma zrobić Academy
 

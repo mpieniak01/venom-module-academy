@@ -6,6 +6,7 @@ Obowiązują instrukcje użytkownika i bramki hosta. Ten katalog jest osobnym re
 
 - Ustal cel użytkownika, ostatni potwierdzony wynik, limit i kryterium zakończenia. Pytanie o stan lub analizę nie uruchamia kampanii. Przy „kolejnym etapie” przeczytaj właściwy fragment [roadmapy](docs/roadmap-academy.md) i sprawdź stan w kodzie lub raporcie. Oddziel plan, implementację, odbiór offline i wynik operacyjny.
 - Ograniczony czas i budżet. Używaj gotowych modeli. Wykorzystaj zapisane dowody przed nową próbą. Rozdziel błędy wejścia, modelu, obróbki i oceny. Rozbieżność tekstu ze wzorcem sama nie uzasadnia treningu.
+- Przed płatną kwalifikacją recenzenta sprawdź wcześniejsze porównania w `docs_dev/_reports` hosta i zapisane kwalifikacje oraz pokwitowania kampanii. W raporcie wskaż, które wyniki zachowują ważność, oraz uzasadnij zakres brakujących dowodów zmianą rubryki, protokołu, panelu lub trasy. Odtwórz zgodne oceny z pokwitowań i ogranicz nowy pomiar do nierozstrzygniętego zakresu.
 - Powtarzalne błędy polszczyzny przy poprawnym wejściu kieruj do [doszkolenia kompetencji](docs/kompetencje-jezykowe-pl.md). Sprawdzaj przeniesienie na nowe rodziny i zachowanie ról. Bez list wyjątków dla imion, poprawek zdań na wyjściu i seryjnych lokalnych DEV. Po osiągnięciu celu lub braku opłacalnego przyrostu zakończ wariant.
 
 ## Testy i wydatki

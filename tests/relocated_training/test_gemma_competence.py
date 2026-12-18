@@ -237,3 +237,63 @@ def test_dev_pilot_cli_does_not_resolve_other_panels(tmp_path, monkeypatch):
     )
     gemma_program.main()
     assert json.loads(output.read_text())["splits"] == ["dev"]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "wrong"),
+    [
+        ("zielony zeszyt", "zieloną zeszyt"),
+        ("ciężki bagaż", "ciężkie bagaż"),
+        ("długa droga", "długi droga"),
+        ("letnie ubranie", "letnia ubranie"),
+        ("na wysoką półkę", "na wysoki półkę"),
+        ("małym kubkiem", "małą kubkiem"),
+        ("białych kwiatów", "białym kwiatów"),
+        ("cienkie szkło", "cienką szkło"),
+        ("ostatnią stronę", "ostatni stronę"),
+    ],
+)
+def test_grammar_agreement(phrase, wrong):
+    rule = dict(skill="grammar", input_ok=True, accept=[phrase])
+    assert skills.matches(phrase.capitalize() + ".", rule) is True
+    assert skills.matches("Wybierz " + wrong + ".", rule) is False
+    assert skills.matches(wrong, dict(rule, input_ok=False)) is None
+    assert skills.matches(wrong, dict(rule, skill="retention")) is None
+    assert skills.matches(wrong, dict(rule, accept=[phrase, wrong])) is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Z zielonym zeszytem.",
+        "Seledynowy zeszyt.",
+        "Zieloną okładkę i zeszyt.",
+        "Błąd to „zieloną zeszyt”.",
+        "Zieloną, zeszyt.",
+        "Zieloną zeszyt i zeszyt.",
+        "Zieloną zeszytową.",
+        "Ciemno-zieloną zeszyt.",
+        "Zieloną zeszyt-test.",
+    ],
+)
+def test_grammar_abstains_without_unique_pair(answer):
+    assert (
+        skills.matches(
+            answer, dict(skill="grammar", input_ok=True, accept=["zielony zeszyt"])
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("phrase", "answer"),
+    [
+        ("nowe mieszkania", "Szukam nowego mieszkania."),
+        ("cienkie książki", "Nie ma cienkiej książki."),
+    ],
+)
+def test_grammar_ambiguous_noun_case(phrase, answer):
+    assert (
+        skills.matches(answer, dict(skill="grammar", input_ok=True, accept=[phrase]))
+        is None
+    )

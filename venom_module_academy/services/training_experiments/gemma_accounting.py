@@ -182,11 +182,13 @@ def _scope(plan):
     )
 
 
-def history(root):
+def history(root, *, plan=None):
     """Only sealed, completed sibling campaigns for the same workload."""
     samples = {}
-    scope = _scope(read_object(root / "state.json")["plan"])
-    for sibling in root.parent.iterdir():
+    scope = _scope(
+        plan if plan is not None else read_object(root / "state.json")["plan"]
+    )
+    for sibling in root.parent.iterdir() if root.parent.exists() else ():
         if sibling == root or sibling.is_symlink() or not sibling.is_dir():
             continue
         try:

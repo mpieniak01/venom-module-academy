@@ -7,6 +7,7 @@ import pytest
 
 from venom_module_academy.services.training_experiments import remote_gemma
 from venom_module_academy.training.scripts.academy import (
+    gemma_campaign_decision as decision,
     gemma_competence as competence,
     gemma_dev96 as dev96,
     gemma_vast_baseline as baseline,
@@ -194,6 +195,144 @@ def test_controller_uses_shared_gate_and_requires_sealed_probe(tmp_path, monkeyp
     )
     state = {"plan": {"competence": policy}, "receipts": {"control": {"probe": probe}}}
     assert remote_gemma._evaluate(tmp_path, state)["competence"]["reasons"] == []
+    finding = dict(case_id=panel[0]["id"], arm="candidate", turn=2, verdict=["0", True])
+    monkeypatch.setattr(
+        remote_gemma.reviews,
+        "evaluate",
+        lambda *_: dict(status="regression", arbitration=dict(applied=[finding])),
+    )
+    state["plan"]["process_sha256"] = "stub"
+    metrics = remote_gemma._evaluate(tmp_path, state)["competence"]
+    assert metrics["arms"]["candidate"]["skills"]["correction"]["passed"] == 23
+    assert metrics["arms"]["candidate"]["critical"] == 1
+    assert "regression_correction" in metrics["reasons"]
+    assert grades["candidate"]["cases"][panel[0]["id"]]["pass"] == "111"
     state["receipts"].clear()
     with pytest.raises(ValueError, match="probe_missing"):
         remote_gemma._evaluate(tmp_path, state)
+
+
+@pytest.mark.parametrize("arm", ["base", "control", "candidate"])
+def test_secondary_disagreement_on_failed_turn(arm):
+    marks = {
+        name: {"case": ("101", (), False)} for name in ("base", "control", "candidate")
+    }
+    arms = {name: {"case": {"pass": "101", "critical": []}} for name in marks}
+    campaign = {
+        "bundle_id": "bundle",
+        "reviewer_sha256": "primary",
+        "independent_review": {
+            "bundle_id": "bundle",
+            "reviewer_id": "other",
+            "arms": arms,
+        },
+    }
+    assert not decision._secondary(campaign, marks, exact_turns=True)["disagreements"]
+    arms[arm]["case"]["pass"] = "110"
+    assert decision._secondary(campaign, marks, exact_turns=True)["disagreements"] == [
+        "case"
+    ]
+    assert not decision._secondary(campaign, marks)["disagreements"]
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_arbitrated_dev96_scores(shared):
+    reviews = remote_gemma.reviews
+    panel, answers, policy, grades, probe = stubbed_campaign()
+    labels = ["candidate", "base", "control"]
+    c = panel[0]
+    cid = c["id"]
+    c["turns"][:2] = ["Zebranie o 8:20.", "Zmień godzinę na 9:15."]
+    c["criteria"][1] = [
+        dict(skill="correction", input_ok=True, accept=["zebranie", "9:15"])
+    ]
+    for arm in labels:
+        for i in range(2):
+            answers[arm][0][i]["user"] = c["turns"][i]
+        answers[arm][0][1]["answer"] = "Zebranie o 9:15."
+    answers["candidate"][0][1]["answer"] = "Zebranie o 8:20."
+    grades["candidate"]["cases"][cid] = {
+        "pass": "101",
+        "critical": [] if shared else [2],
+    }
+    comparison = dict(
+        base="base",
+        status="diagnostic_only",
+        activation_authorized=False,
+        adapter_bindings={"candidate": {}, "control": {}},
+        arms=grades,
+        case_families={x["id"]: x["family_id"] for x in panel},
+    )
+    packet = dict(
+        cases=[
+            dict(
+                c,
+                answers=[
+                    [dict(text=x["answer"], truncated=False) for x in answers[arm][0]]
+                    for arm in labels
+                ],
+            )
+        ]
+    )
+    mapping = {cid: labels}
+    routing = dict(
+        review_turns={cid: [2]},
+        flags=[],
+        evidence_holds=[dict(case_id=cid, variant=1, turn=2)],
+    )
+    independent = dict(
+        arms={
+            arm: {
+                cid: {
+                    "pass": "0" if shared and arm == "candidate" else "1",
+                    "critical": [],
+                }
+            }
+            for arm in labels
+        }
+    )
+    raw = deepcopy((comparison, independent, routing))
+    report = reviews.dispute_report(packet, routing, mapping, comparison, independent)
+    assert report["supported"] == int(not shared)
+    assert report["shared_critical"] == int(shared)
+    result = dict(
+        arbitration=report,
+        qualification=dict(qualified=True),
+        independent_review=dict(disagreements=[] if shared else [cid]),
+        status="no_improvement" if shared else "unresolved",
+        next_step="keep_parent",
+        reasons=[] if shared else ["decision_review_disagreement"],
+        activation_authorized=False,
+    )
+    for blocker in ("pending", "incomplete"):
+        held = deepcopy(result)
+        held["arbitration"][blocker] = 1
+        assert reviews.apply_findings(held, comparison, routing, mapping) == routing
+        assert "applied" not in held["arbitration"]
+    mismatch = deepcopy(result)
+    mismatch["independent_review"]["disagreements"] = ["other"]
+    assert reviews.apply_findings(mismatch, comparison, routing, mapping) == routing
+    remaining = reviews.apply_findings(result, comparison, routing, mapping)
+    assert not remaining["evidence_holds"]
+    assert result["status"] == "regression"
+    assert (
+        result["quality"]["new_critical"]
+        == result["control_quality"]["new_critical"]
+        == {cid: [2]}
+    )
+    assert result["activation_authorized"] is False
+    assert report["overrides"] == int(shared)
+    scored = reviews.scored_arms(comparison, result)
+    metrics = dev96.evaluate(
+        panel, answers, policy, scored, probe=probe, adjudicated=report["applied"]
+    )
+    c["criteria"][1].append(dict(skill="retention", input_ok=True, accept=["Zebranie"]))
+    multi = dev96.evaluate(
+        panel, answers, policy, scored, probe=probe, adjudicated=report["applied"]
+    )
+    assert multi["arms"]["candidate"]["skills"]["correction"]["passed"] == 23
+    candidate = metrics["arms"]["candidate"]
+    assert candidate["critical"] == 1
+    assert candidate["skills"]["correction"]["passed"] == 23
+    assert "regression_correction" in metrics["reasons"]
+    assert (comparison, independent, routing) == raw

@@ -145,7 +145,11 @@ def setup_provider(monkeypatch, root, profile, grades, *, charge="0.00055", dura
         SimpleNamespace(OPENROUTER_CONVERSATION_LIMIT_USD=0.025),
     )
 
-    def submit(client, payload, receipt, cap, *, persist, unknown):
+    def submit(client, payload, receipt, cap, *, persist, unknown, before_post):
+        pending = dict(state="pending", reserved=str(cap))
+        persist(pending)
+        reviewer.atomic_json(receipt, pending)
+        before_post()
         token = reviewer.digest(payload)
         timing["calls"] += 1
         timing["seconds"] += duration
@@ -214,6 +218,81 @@ def test_calibrates_exact_turns_and_enforces_rubric_hash(pack, tmp_path, monkeyp
     registered, _ = _calibrate(pack, tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="review_qualification_rubric_differs"):
         qualification.verify(registered, {"rubric_sha256": "e" * 64}, exact_turns=True)
+
+
+def test_replays_only_exact_valid_receipts_and_reports_gaps(
+    pack, tmp_path, monkeypatch
+):
+    _calibrate(pack, tmp_path, monkeypatch, shift=True)
+    prepared = tmp_path / "calibration"
+    archive = tmp_path / "calibration-receipts-stub"
+    cards = pack / "calibration-cards.json"
+
+    def forbid_calls(*args, **kwargs):
+        pytest.fail("Archive replay attempted to use a provider")
+
+    monkeypatch.setattr(reviewer, "_credential", forbid_calls)
+    monkeypatch.setattr(reviewer, "run", forbid_calls)
+    complete = calibration.replay(pack, cards, prepared, [archive])
+    assert complete["requests_by_status"] == {"agrees": 7, "disagrees": 1}
+    assert (
+        complete["turn_agreement"]["matched"],
+        complete["turn_agreement"]["turns"],
+    ) == (70, 72)
+    assert complete["promotion_allowed"] is False
+    assert complete["new_cost_usd"] == "0"
+
+    good = [job for job in complete["requests"] if job["status"] == "agrees"]
+    invalid, missing, conflict = [
+        archive / f"{job['request_sha256']}.json" for job in good[:3]
+    ]
+    write(invalid, {**compare.read(invalid), "finish": "length"})
+    missing.unlink()
+    alternate = compare.read(conflict)
+    body = json.loads(alternate["content"])
+    grade = next(item for item in body["grades"] if item["marks"] == "111")
+    grade["marks"] = "110"
+    alternate["content"] = json.dumps(body)
+    second = tmp_path / "second"
+    write(second / conflict.name, alternate)
+    partial = calibration.replay(pack, cards, prepared, [archive, second])
+    assert partial["requests_by_status"] == {
+        "agrees": 4,
+        "disagrees": 1,
+        "invalid": 1,
+        "missing": 1,
+        "conflict": 1,
+    }
+    assert partial["turn_agreement"]["turns"] == 45
+    packet = partial["arbitration"]
+    assert len(packet["items"]) == 29
+    for item in packet["items"]:
+        assert len(item["turns"]) == len(item["answers"]) == item["turn"]
+        assert set(item) == {"id", "turn", "turns", "answers", "criteria"}
+    first = packet["items"][0]
+    decision = {
+        "id": first["id"],
+        "grade": {
+            "turn": first["turn"],
+            "verdict": "fail",
+            "quote": "",
+            "reason": "Evidence",
+        },
+    }
+    evidence = {"packet_sha256": reviewer.digest(packet), "decisions": [decision]}
+    result = calibration.reconcile(packet, evidence)
+    assert len(result["pending"]) == 28
+    assert not result["promotion_allowed"]
+    with pytest.raises(ValueError, match="packet_changed"):
+        calibration.reconcile(dict(packet, rubric="other"), evidence)
+    with pytest.raises(ValueError, match="invalid_arbitration"):
+        calibration.reconcile(packet, dict(evidence, decisions=[decision, decision]))
+    first["criteria"] = [{"skill": "literal", "sentence": "Missing."}]
+    decision["grade"]["verdict"] = "pass"
+    with pytest.raises(ValueError, match="literal_violation"):
+        calibration.reconcile(
+            packet, dict(evidence, packet_sha256=reviewer.digest(packet))
+        )
 
 
 def test_calibration_sends_dev96_inputs_without_reference(pack, tmp_path):
@@ -399,7 +478,11 @@ def test_isolated_review_binds_only_own_history_and_receipts(tmp_path, monkeypat
     setup_provider(monkeypatch, tmp_path, reviewer.ECONOMY, {})
     calls = []
 
-    def submit(client, payload, receipt, cap, *, persist, unknown):
+    def submit(client, payload, receipt, cap, *, persist, unknown, before_post):
+        pending = dict(state="pending", reserved=str(cap))
+        persist(pending)
+        reviewer.atomic_json(receipt, pending)
+        before_post()
         answers = json.loads(payload["messages"][1]["content"])["answers"]
         assert answers == [variants[len(calls)]]
         assert payload["provider"]["only"] == ["darkbloom/int4"]

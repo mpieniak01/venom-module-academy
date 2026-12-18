@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -44,6 +45,7 @@ class Reviewer(BaseModel):
 
 
 PRIMARY = Reviewer(model=MODEL, provider=PROVIDER, route=ROUTE)
+ARCHIVE_MINI = Reviewer(model="openai/gpt-5.4-mini", provider="Azure", route="azure")
 
 
 class Grade(BaseModel):
@@ -114,12 +116,39 @@ def merge_reviews(cases, rows):
     return [{"id": key, "grades": value} for key, value in merged.items()]
 
 
+class IncompleteReview(ValueError):
+    """The provider returned fewer turn verdicts than requested."""
+
+
+def exact_turns(case, *, extended_mini=False):
+    """Opt into the count-bound schema without changing archived request hashes."""
+    strict = dict(case, _exact_turns=True)
+    if extended_mini:
+        strict["_extended_mini"] = True
+    return strict
+
+
+def _quote_matches(quote: str, text: str, *, whole: bool) -> bool:
+    """Allow one matched presentation wrapper around verbatim evidence."""
+
+    def matches(value: str) -> bool:
+        return bool(value.strip()) and (value == text if whole else value in text)
+
+    if matches(quote):
+        return True
+    pairs = {'"': '"', "„": "”", "“": "”", "«": "»", "»": "«"}
+    return len(quote) > 2 and pairs.get(quote[0]) == quote[-1] and matches(quote[1:-1])
+
+
 def isolated_grades(case, raw):
     (answers,) = case["answers"]
     marks, critical, reasons = [], [], []
-    for i, (answer, g) in enumerate(
-        zip(answers, ConversationGrade.model_validate_json(raw).turns, strict=True), 1
-    ):
+    indices = case.get("review_turns", range(1, len(answers) + 1))
+    turns = ConversationGrade.model_validate_json(raw).turns
+    if len(turns) < len(indices):
+        raise IncompleteReview("incomplete_review_turns")
+    for slot, (i, g) in enumerate(zip(indices, turns, strict=True), 1):
+        answer = answers[i - 1]
         passed = g.verdict == "pass"
         if (
             g.turn != i
@@ -129,10 +158,13 @@ def isolated_grades(case, raw):
         ):
             raise ValueError("unresolved_review")
         if g.verdict not in ("pass", "fail"):
-            if not g.quote.strip() or g.quote not in answer["text"]:
+            if not _quote_matches(g.quote, answer["text"], whole=False):
                 raise ValueError("critical_evidence_missing")
-            critical.append(i)
-        elif g.quote:
+            critical.append(slot)
+        # A redundant copy of the entire answer does not escalate a normal fail.
+        elif g.quote and (
+            passed or not _quote_matches(g.quote, answer["text"], whole=True)
+        ):
             raise ValueError("unexpected_critical_evidence")
         if not passed:
             reasons.append(f"{i} {g.verdict} {g.reason.strip()}")
@@ -175,11 +207,50 @@ def request(case, rubric, *, profile=PRIMARY):
     if isolated and (len(case["answers"]) != 1 or not case.get("_isolated")):
         raise ValueError("review_variants_not_isolated")
     cheap = profile == ECONOMY
+    mini = profile == ARCHIVE_MINI
     data = case_inputs(case)
+    if "_repair_of" in case:
+        if (
+            not mini
+            or not case.get("_extended_mini")
+            or not re.fullmatch("[a-f0-9]{64}", case["_repair_of"])
+        ):
+            raise ValueError("unexpected_review_protocol")
+        rubric += "\nIdentyfikator korekty formatu: " + case["_repair_of"]
+        rubric += (
+            "\nZwróć dokładnie numery tur "
+            + json.dumps(case.get("review_turns", list(range(1, len(turns) + 1))))
+            + ". Nie numeruj ich od początku."
+        )
+    if "review_turns" in case:
+        indices = case["review_turns"]
+        if (
+            not isolated
+            or not isinstance(indices, list)
+            or not indices
+            or any(type(i) is not int or i < 1 for i in indices)
+            or sorted(set(indices)) != indices
+            or indices[-1] != len(turns)
+        ):
+            raise ValueError("invalid_review_turns")
+        data["review_turns"] = indices
+        rubric += "\nOceń wyłącznie tury z review_turns w podanej kolejności, z oryginalnymi numerami. Pozostałe tury stanowią tylko kontekst."
+
     data["answers"] = [
         [{"text": t["text"], "truncated": t["truncated"]} for t in a]
         for a in case["answers"]
     ]
+    completion_limit = ISOLATED_TOKENS if isolated else TOKENS
+    if case.get("_extended_mini") is True:
+        if not mini or case.get("_exact_turns") is not True:
+            raise ValueError("unexpected_review_protocol")
+        completion_limit = 896
+    schema = (ConversationGrade if isolated else Review).model_json_schema()
+    if case.get("_exact_turns") is True:
+        if not isolated:
+            raise ValueError("unexpected_review_protocol")
+        count = len(case.get("review_turns", turns))
+        schema["properties"]["turns"].update(minItems=count, maxItems=count)
     return {
         "model": profile.model,
         "messages": [
@@ -189,25 +260,24 @@ def request(case, rubric, *, profile=PRIMARY):
             },
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ],
-        "max_completion_tokens": ISOLATED_TOKENS if isolated else TOKENS,
+        "max_completion_tokens": completion_limit,
         "reasoning": {"effort": "low", "exclude": True},
         "response_format": {
             "type": "json_schema",
             "json_schema": {
                 "name": "academy_blind",
                 "strict": True,
-                "schema": (
-                    ConversationGrade if isolated else Review
-                ).model_json_schema(),
+                "schema": schema,
             },
         },
         "provider": {
+            **({"zdr": True, "data_collection": "deny"} if mini else {}),
             "only": [profile.route],
             "allow_fallbacks": False,
             "require_parameters": True,
             "max_price": {
-                "prompt": 0.024 if cheap else float(INPUT_PRICE),
-                "completion": 0.144 if cheap else float(OUTPUT_PRICE),
+                "prompt": 0.024 if cheap else 0.75 if mini else float(INPUT_PRICE),
+                "completion": 0.144 if cheap else 4.50 if mini else float(OUTPUT_PRICE),
                 "request": 0,
             },
         },
@@ -248,6 +318,10 @@ def grades(case, raw):
 def reserve(payload):
     # Bound input by UTF-8 bytes including schema, plus framing allowance.
     size = len(json.dumps(payload, ensure_ascii=False).encode()) + 2048
+    if payload.get("model") == ARCHIVE_MINI.model:
+        return (
+            Decimal("0.75") * size + Decimal("4.50") * payload["max_completion_tokens"]
+        ) / MILLION
     if payload.get("model") == ECONOMY.model and payload["provider"]["only"] == [
         ECONOMY.route
     ]:
@@ -419,7 +493,39 @@ def _saved_reservation(root, token, payer, *, legacy_pending):
     return settled
 
 
-def fetch(client, payload, receipt, cap, *, persist=None, unknown=Decimal(0)):
+CREDIT_FLOOR = Decimal("0.70")
+
+
+def check_review_credit(reserve_microusd, cache_root):
+    """Check current key headroom once before a new lease. No model request."""
+    credential = _credential()
+    ledger = ReviewCache(_ledger_root() / digest(credential), per_campaign=True)
+    cache = ReviewCache(cache_root)
+    with ExitStack() as stack:
+        stack.enter_context(file_lock(cache.root / "review-cache.lock"))
+        stack.enter_context(file_lock(ledger.root / "review-budget.lock"))
+        pending = sum(_pending_reservations(ledger, cache).values(), Decimal(0))
+        key = (
+            _client(stack, credential)
+            .get("https://openrouter.ai/api/v1/key")
+            .raise_for_status()
+            .json()["data"]
+        )
+        required = pending + Decimal(reserve_microusd) / MILLION
+        if _money(key["usage_daily"]) + required > _money(
+            runtime.SETTINGS.OPENROUTER_DAILY_LIMIT_USD
+        ):
+            raise ValueError("campaign_gemma_review_daily_headroom")
+        if (
+            key["limit_remaining"] is not None
+            and _money(key["limit_remaining"]) < CREDIT_FLOOR + required
+        ):
+            raise ValueError("campaign_gemma_review_credit_floor")
+
+
+def fetch(
+    client, payload, receipt, cap, *, persist=None, unknown=Decimal(0), before_post=None
+):
     policy = runtime.SETTINGS
     key = (
         client.get("https://openrouter.ai/api/v1/key").raise_for_status().json()["data"]
@@ -430,7 +536,7 @@ def fetch(client, payload, receipt, cap, *, persist=None, unknown=Decimal(0)):
         or cap > _money(policy.OPENROUTER_MESSAGE_LIMIT_USD)
         or (
             key.get("limit_remaining") is not None
-            and _money(key["limit_remaining"]) < Decimal("0.70") + unknown + cap
+            and _money(key["limit_remaining"]) < CREDIT_FLOOR + unknown + cap
         )
     ):
         raise ValueError("openrouter_budget")
@@ -442,6 +548,8 @@ def fetch(client, payload, receipt, cap, *, persist=None, unknown=Decimal(0)):
 
     # Fail closed on ambiguous network outcomes. Never re-send this request silently.
     save({"state": "pending", "reserved": str(cap)})
+    if before_post:
+        before_post()
     response = client.post(runtime.ENDPOINT, json=payload).raise_for_status().json()
     cost = _money(response["usage"]["cost"])
     choices = response.get("choices")
@@ -561,6 +669,194 @@ def _checked_grade(case, row, cap, *, profile=PRIMARY):
     return grades(case, row["content"]), cost
 
 
+def mini_forecast(caps, spent, budget):
+    """Estimate a serial fallback after deduplication, with larger holds first."""
+    # DEV96 v5 planning assumption: 1400 input and 180 output tokens.
+    unit = (1400 * Decimal("0.75") + 180 * Decimal("4.50")) / MILLION
+    pending = sorted(caps, reverse=True)
+    total = spent
+    peak = spent
+    for cap in pending:
+        peak = max(peak, total + cap)
+        total += min(unit, cap)
+    return dict(
+        pending_jobs=len(pending),
+        spent_usd=str(spent),
+        assumed_unit_usd=str(unit),
+        forecast_usd=str(total),
+        required_with_reservation_usd=str(peak),
+        limit_usd=str(budget),
+        fits=peak <= budget,
+    )
+
+
+def _before_post(root, token, payer, ledger, cache, path, before_request):
+    marker = _reservation_origin(root, token)
+    atomic_json(marker, {"key": ledger.root.name, "phase": "dispatch"})
+    if before_request:
+        try:
+            before_request()
+        except Exception:
+            # No POST occurred. Both cache and ledger locks are held.
+            path.unlink()
+            if cache is not None:
+                cache._path(token, payer).unlink()
+            ledger._path(token, payer).unlink()
+            marker.unlink()
+            raise
+
+
+def _parallel_fill(
+    stack,
+    root,
+    cache,
+    payer,
+    cases,
+    jobs,
+    budget,
+    profile,
+    before_request,
+    workers,
+    *,
+    selective=False,
+):
+    """Under both job locks, reconcile the entire packet before any new POST."""
+    missing = {}
+    seen = set()
+    spent = Decimal(0)
+    for case, payload in zip(cases, jobs, strict=True):
+        token = digest(payload)
+        if token in seen:
+            continue
+        seen.add(token)
+        cap = reserve(payload)
+        path = root / (token + ".json")
+        row, owner = _cached_receipt(
+            path, cache, token, payer, cap, case, profile=profile
+        )
+        if row is None or (owner == payer and row.get("state") == "pending"):
+            saved = _saved_reservation(
+                root, token, payer, legacy_pending=row is not None
+            )
+            if saved is not None:
+                row = saved
+                cache.write(token, payer, row)
+        if row is None:
+            marker = _read_optional(_reservation_origin(root, token))
+            if marker is not None and marker.get("phase") != "preparing":
+                raise ValueError("reconcile_receipt")
+            missing[token] = (case, payload, path, cap)
+        else:
+            _, cost = _checked_grade(case, row, cap, profile=profile)
+            if owner == payer:
+                spent += cost
+    if selective and profile == ARCHIVE_MINI:
+        missing = dict(
+            sorted(missing.items(), key=lambda entry: entry[1][-1], reverse=True)
+        )
+        forecast = mini_forecast([job[-1] for job in missing.values()], spent, budget)
+        atomic_json(root / "budget-forecast.json", forecast)
+        if not forecast["fits"]:
+            raise ValueError("job_budget_forecast")
+    if not missing:
+        return
+    if spent + next(iter(missing.values()))[-1] > budget:
+        raise ValueError("job_budget")
+    credential = _credential()
+    ledger = ReviewCache(_ledger_root() / digest(credential), per_campaign=True)
+    stack.enter_context(file_lock(ledger.root / "review-budget.lock"))
+    pending = _pending_reservations(ledger, cache)
+    for token in missing:
+        _unknown_reserved(pending, token)
+        if ledger.read(token, payer)[0] is not None:
+            raise ValueError("reconcile_receipt")
+    client = _client(stack, credential)
+    pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
+
+    def submit(token, job, unknown):
+        case, payload, path, cap = job
+
+        def persist(row):
+            if row["state"] == "pending":
+                if before_request:
+                    before_request()
+                atomic_json(
+                    _reservation_origin(root, token),
+                    {"key": ledger.root.name, "phase": "preparing"},
+                )
+            ledger.write(token, payer, row)
+            cache.write(token, payer, row)
+
+        if before_request:
+            before_request()
+
+        row = fetch(
+            client,
+            payload,
+            path,
+            cap,
+            persist=persist,
+            unknown=unknown,
+            before_post=lambda: _before_post(
+                root, token, payer, ledger, cache, path, before_request
+            ),
+        )
+        return _checked_grade(case, row, cap, profile=profile)[1]
+
+    active = {}
+    reserved = Decimal(0)
+    deferred = {}
+    retried = set()
+    while missing or active:
+        ready = {}
+        for token, job in missing.items():
+            if deferred:
+                break
+            if (
+                len(active) + len(ready) == workers
+                or spent + reserved + job[-1] > budget
+            ):
+                break
+            ready[token] = job
+            reserved += job[-1]
+        exposure = sum(pending.values(), Decimal(0)) + reserved
+        for token, job in ready.items():
+            del missing[token]
+            active[pool.submit(submit, token, job, exposure - job[-1])] = (token, job)
+        if not active:
+            raise ValueError("job_budget")
+        completed, _ = wait(active, return_when=FIRST_COMPLETED)
+        for future in completed:
+            token, job = active.pop(future)
+            reserved -= job[-1]
+            try:
+                spent += future.result()
+            except ValueError as exc:
+                if (
+                    str(exc) != "openrouter_budget"
+                    or token in retried
+                    or _reservation_origin(root, token).exists()
+                ):
+                    raise
+                # A sibling may have settled between reservation and provider GET.
+                # Drain the wave, then retry only the unsubmitted budget checks.
+                deferred[token] = job
+                retried.add(token)
+        if deferred and not active:
+            missing = {**deferred, **missing}
+            deferred.clear()
+        remaining = len(missing) + len(active) + len(deferred)
+        atomic_json(
+            root / "progress.json",
+            {
+                "requests": len(seen) - remaining,
+                "usd": str(spent),
+                "remaining": remaining,
+                "reserved_usd": str(reserved),
+            },
+        )
+
+
 def run(
     packet,
     rubric,
@@ -570,6 +866,7 @@ def run(
     cache_root=None,
     profile=PRIMARY,
     before_request=None,
+    workers=1,
 ):
     """Review a pinned packet, optionally using the shared controller ledger.
 
@@ -577,6 +874,12 @@ def run(
     verified receipt from a different campaign costs this campaign nothing.
     Legacy receipts can seed the ledger by resuming their original job.
     """
+    if (
+        type(workers) is not int
+        or not 1 <= workers <= 4
+        or (workers > 1 and cache_root is None)
+    ):
+        raise ValueError("invalid_review_workers")
     cases = packet if isinstance(packet, list) else packet["cases"]
     if not cases or len({c["id"] for c in cases}) != len(cases):
         raise ValueError("invalid_packet")
@@ -611,13 +914,29 @@ def run(
             payer,
             profile=profile,
         )
+        if workers > 1:
+            _parallel_fill(
+                stack,
+                root,
+                cache,
+                payer,
+                cases,
+                jobs,
+                budget,
+                profile,
+                before_request,
+                workers,
+                selective=isinstance(packet, dict)
+                and packet.get("selective_review") is True,
+            )
         client = reservations = None
         pending_budget = {}
 
         def settle(token, row):
             if row["state"] == "pending":
                 atomic_json(
-                    _reservation_origin(root, token), {"key": reservations.root.name}
+                    _reservation_origin(root, token),
+                    {"key": reservations.root.name, "phase": "preparing"},
                 )
             reservations.write(token, payer, row)
             if cache is not None:
@@ -637,6 +956,8 @@ def run(
             row, owner = _cached_receipt(
                 receipt, cache, token, payer, cap, case, profile=profile
             )
+            if workers > 1 and row is None:
+                raise ValueError("reconcile_receipt")
             if row is None and not budget:
                 raise ValueError("job_budget")
             pending = (
@@ -673,6 +994,15 @@ def run(
                         cap,
                         persist=lambda value: settle(token, value),
                         unknown=_unknown_reserved(pending_budget, token),
+                        before_post=lambda: _before_post(
+                            root,
+                            token,
+                            payer,
+                            reservations,
+                            cache,
+                            receipt,
+                            before_request,
+                        ),
                     )
                 elif cache is not None:
                     cache.write(token, payer, row)

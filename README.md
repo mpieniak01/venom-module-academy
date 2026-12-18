@@ -20,7 +20,7 @@ Dla profilu szkoleniowego istnieje osobna lista `requirements-academy.txt` w mod
 
 Do istniejącego `API_OPTIONAL_MODULES` dopisz `manifest:/ścieżka/do/venom/modules/venom-module-academy/module.json`. Backend włącz przez `ENABLE_ACADEMY=1`. Dostępność panelu z menu ustaw przez `NEXT_PUBLIC_FEATURE_ACADEMY=1`; po zmianie zbuduj konfigurację opcjonalnych modułów Web Venoma. Dotychczasowe adresy `/academy` i `/api/v1/academy/*` pozostają kontraktem. Przez krótki czas startu trasom treningowym odpowiada HTTP 503; diagnostyka modułu pokazuje stan inicjalizacji.
 
-CI sprawdza pakiet i panel na przypiętej rewizji hosta. Zgodność obecnych 59 adresów i 62 operacji API z Venomem sprzed przełączenia utrwala [kontrakt Academy v1](openapi/academy-v1.json).
+CI sprawdza pakiet i panel na przypiętej rewizji hosta. Zgodność 59 dotychczasowych adresów i 62 operacji API z Venomem sprzed przełączenia utrwala [kontrakt Academy v1](openapi/academy-v1.json). Test sprawdza też nową operację [przygotowania DEV96](docs/polski-czat-kampania-zdalna.md) przez `POST /api/v1/academy/experiments/campaigns/remote/text/{campaign_id}/prepare`.
 
 ## Wspólne pliki i podgląd przełączenia
 
